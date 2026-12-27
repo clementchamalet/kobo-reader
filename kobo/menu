@@ -1,0 +1,1 @@
+menu_item :main :Liseuse :cmd_spawn :quiet:exec /mnt/onboard/.adds/liseuse/lancer.sh
