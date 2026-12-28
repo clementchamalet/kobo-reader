@@ -16,7 +16,7 @@ domain, via Wikimedia Commons.*
 - Highlighting with a finger, across pages, and a list of highlights per book
 - Definitions from the French dictionary installed on the Kobo
 - Library sorted by *In progress*, *To read*, *Read* and *Authors*, with search
-- Offline catalogue of 56,000 public-domain books from Project Gutenberg and
+- Offline catalog of 56,000 public-domain books from Project Gutenberg and
   Ebooks libres et gratuits, downloaded from the e-reader itself, with Wikisource
   and the Internet Archive searched online
 - Sleep screen showing one of your highlights, the book cover, the current page
@@ -43,15 +43,15 @@ Connect the Kobo over USB, then run:
 ```sh
 git clone https://github.com/clementchamalet/kobo-reader.git
 cd kobo-reader
-./installer.sh /path/to/KoboRoot.tgz
+./install.sh /path/to/KoboRoot.tgz
 ```
 
 Eject and unplug the Kobo. It restarts to finish the installation, then opens
 the reader. Books are not modified, and the Kobo database is copied to
-`sauvegardes/` first. Reading progress, finished books and highlights are
+`backups/` first. Reading progress, finished books and highlights are
 imported from the Kobo software.
 
-To update, run `./installer.sh` without an argument. If the Kobo is not mounted
+To update, run `./install.sh` without an argument. If the Kobo is not mounted
 on `/Volumes/KOBOeReader`, set its path with `KOBO=/path/to/disk`.
 
 ### Going back
@@ -78,7 +78,7 @@ on `/Volumes/KOBOeReader`, set its path with `KOBO=/path/to/disk`.
 | Power button | Sleep; hold two seconds to shut down |
 
 To download a book, tap the magnifying glass, type a title or an author, then tap
-*En ligne*. Results from the catalogue appear at once, without a connection, then
+*En ligne*. Results from the catalog appear at once, without a connection, then
 those from Wikisource and the Internet Archive are added. Wi-Fi turns on only for
 the search and the download, and turns off 40 seconds later.
 
@@ -120,12 +120,13 @@ each book gets its own note there, and your highlights are added to it.
 ```
 *.go            the application: layout engine, screens, library, network
 kobo/           startup, launch and USB scripts for the Clara BW
-outils/         import of the Kobo history, startup package
-donnees/        fonts, hyphenation patterns, book catalogue
+tools/          import of the Kobo history, startup package
+data/           fonts, hyphenation patterns, book catalog
 ```
 
-Device access goes through the `Appareil` interface in `app.go`, implemented for
-the Clara BW in `kobo_linux.go`. Code and comments are in French.
+Device access goes through the `Device` interface in `app.go`, implemented for
+the Clara BW in `device_linux.go`. File names on the Kobo stay in
+French, so that existing installations keep working.
 
 ## Limitations
 
@@ -151,4 +152,4 @@ Not affiliated with Rakuten Kobo or Obsidian.
 ## License
 
 Released under the [GNU AGPL v3](LICENSE). Fonts and hyphenation patterns keep
-their own licenses, in `donnees/`.
+their own licenses, in `data/`.

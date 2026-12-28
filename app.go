@@ -13,199 +13,199 @@ import (
 	"time"
 )
 
-func noter(v ...any) { log.Println(v...) }
+func logln(v ...any) { log.Println(v...) }
 
-// mode de rafraîchissement du panneau, du plus rapide au plus propre.
+// panel refresh mode, from fastest to cleanest.
 type mode int
 
 const (
-	vif     mode = iota // noir et blanc immédiat : curseurs, clavier, surlignage
-	menus               // le pilote choisit selon le contenu
-	page                // tourne de page sans clignotement ni traces
-	planche             // image en niveaux de gris
-	propre              // nettoyage complet, avec clignotement
+	fast      mode = iota // immediate black and white: sliders, keyboard, highlighting
+	menus                 // the driver chooses from the content
+	page                  // page turn without flicker or ghosting
+	pageImage             // grayscale image
+	clean                 // full clean, with a flash
 )
 
 type contact struct {
-	x, y int
-	etat int // 0 posé, 1 déplacé, 2 levé
+	x, y  int
+	state int // 0 down, 1 moved, 2 up
 }
 
-type touche int
+type hwKey int
 
 const (
-	marche touche = iota
-	rabatFerme
-	rabatOuvert
-	extinction
+	power hwKey = iota
+	coverClosed
+	coverOpened
+	powerOff
 )
 
-// Appareil : tout ce qui dépend de la machine. Une implémentation pour la Kobo, une pour les essais.
-type Appareil interface {
-	afficher(t *Toile, r image.Rectangle, m mode, nuit bool)
-	attendre()  // fin du dernier rafraîchissement
-	reveiller() // alimente le panneau dès que le doigt touche, pour gagner le temps de mise sous tension
-	lumiere(intensite, chaleur int)
-	batterie() (pct int, branche bool)
-	// dormir rend la main au réveil. eclairee : la lumière reste un moment sur l'écran de veille. pret se ferme quand le réseau
-	// n'est plus utilisé : pas de veille profonde avant.
-	dormir(eclairee bool, pret <-chan struct{})
-	wifi(allume bool) error             // la puce et wpa_supplicant, sans attendre de connexion
-	wpa(args ...string) (string, error) // une commande à wpa_supplicant
-	adresse() error                     // une fois connecté
+// Device: everything that depends on the machine. One implementation for the Kobo, one for tests.
+type Device interface {
+	display(t *Canvas, r image.Rectangle, m mode, night bool)
+	wait() // end of the last refresh
+	wake() // powers the panel as soon as the finger touches, to save the power-up time
+	light(brightness, warmth int)
+	battery() (pct int, branch bool)
+	// sleep returns on wakeup. lit: the light stays on the sleep screen for a moment. ready closes when the network
+	// is no longer used: no deep sleep before that.
+	sleep(lit bool, ready <-chan struct{})
+	wifi(lit bool) error                // the chip and wpa_supplicant, without waiting for a connection
+	wpa(args ...string) (string, error) // a command to wpa_supplicant
+	address() error                     // once connected
 	contacts() <-chan contact
-	touches() <-chan touche
+	keys() <-chan hwKey
 }
 
 type zone struct {
-	r          image.Rectangle
-	tap, tenir func()
-	glisser    func(f float64, fin bool)
+	r         image.Rectangle
+	tap, hold func()
+	drag      func(f float64, end bool)
 }
 
-type Ecran interface{ dessiner(a *App) }
+type Screen interface{ draw(a *App) }
 
-// Un écran peut réagir aux gestes qui ne visent aucune zone.
-type balayable interface{ balayer(a *App, sens int) } // +1 : suite, -1 : retour
-type tenable interface {
-	tenu(a *App, x, y int, fin bool)
-} // doigt posé longtemps, puis déplacé
-type preparable interface{ preparer(a *App) }
-type fermable interface{ fermer(a *App) }
+// A screen can react to gestures that hit no zone.
+type swipeable interface{ swipe(a *App, dir int) } // +1: next, -1: back
+type holdable interface {
+	held(a *App, x, y int, end bool)
+} // finger held for a while, then moved
+type preparable interface{ prepare(a *App) }
+type closable interface{ close(a *App) }
 
 type App struct {
-	ap       Appareil
-	b        *Biblio
-	t        *Toile
-	affiche  []uint8 // ce que montre réellement l'écran
-	pile     []Ecran
-	zones    []zone
-	taches   chan func()
-	polices  [2]map[int]*Police
-	j        *jeu
-	nuitOn   bool
-	sale     bool // état à enregistrer
-	salePass bool
-	saleEd   bool        // modifications des notes
-	touche   image.Point // dernier endroit posé
-	saleBib  bool
-	endormi  bool
-	fin      bool
-	essai    string // témoin posé par demarrer.sh
-	branche  bool   // câble branché
-	sans     int    // lectures de suite contraires à branche
-	demande  bool   // « Connecter à l'ordinateur ? » est à l'écran
-	sortie   int    // code rendu à lancer.sh
-	message  string
-	dernier  time.Time
-	reseau   *Reseau
-	coffre   *Coffre
-	jn       *jeu // notes Obsidian
-	dico     *Dico
-	photo    string // dernière photo de veille
-	pages    int    // depuis le dernier nettoyage
-	retard   bool   // des pages ont été sautées sans être affichées
+	ap            Device
+	b             *Library
+	t             *Canvas
+	shown         []uint8 // what the screen really shows
+	stack         []Screen
+	zones         []zone
+	tasks         chan func()
+	fonts         [2]map[int]*Font
+	j             *fontSet
+	nuitOn        bool
+	dirty         bool // state to save
+	dirtyPassages bool
+	dirtyEdits    bool        // edits of the notes
+	lastTouch     image.Point // last place touched
+	dirtyLibrary  bool
+	asleep        bool
+	end           bool
+	trial         string // marker left by demarrer.sh
+	branch        bool   // cable plugged in
+	mismatches    int    // consecutive readings that contradict plugged
+	asking        bool   // "Connecter à l'ordinateur ?" is on screen
+	exitCode      int    // code returned to lancer.sh
+	message       string
+	last          time.Time
+	network       *Network
+	vault         *Vault
+	noteSet       *fontSet // Obsidian notes
+	dict          *Dict
+	photo         string // last sleep photo
+	pages         int    // since the last clean
+	behind        bool   // pages were skipped without being displayed
 }
 
-func nouvelleApp(ap Appareil, b *Biblio) *App {
-	a := &App{ap: ap, b: b, t: nouvelleToile(jour), taches: make(chan func(), 16), dernier: time.Now()}
-	a.polices = [2]map[int]*Police{{}, {}}
-	a.affiche = make([]uint8, L*H)
-	a.j = nouveauJeu(b.etat.Texte)
-	a.dico = &Dico{chemin: filepath.Join(b.racine, ".kobo/dict/dicthtml-fr.zip")}
-	a.reseau = ouvrirReseau(a)
-	a.coffre = ouvrirCoffre(b.dossier, b.prive)
-	a.appliquerLumiere()
-	a.pile = []Ecran{a.bibliotheque(enCours)}
+func newApp(ap Device, b *Library) *App {
+	a := &App{ap: ap, b: b, t: newCanvas(day), tasks: make(chan func(), 16), last: time.Now()}
+	a.fonts = [2]map[int]*Font{{}, {}}
+	a.shown = make([]uint8, L*H)
+	a.j = newFontSet(b.state.Text)
+	a.dict = &Dict{path: filepath.Join(b.root, ".kobo/dict/dicthtml-fr.zip")}
+	a.network = openNetwork(a)
+	a.vault = openVault(b.dir, b.private)
+	a.applyLight()
+	a.stack = []Screen{a.library(inProgress)}
 	return a
 }
 
-// --- Affichage
+// --- Display
 
-func (a *App) lit(taille float64) *Police { return a.police(0, taille) }
-func (a *App) atk(taille float64) *Police { return a.police(1, taille) }
+func (a *App) lit(size float64) *Font { return a.font(0, size) }
+func (a *App) atk(size float64) *Font { return a.font(1, size) }
 
-func (a *App) police(f int, taille float64) *Police {
-	k := int(taille * 10)
-	p := a.polices[f][k]
+func (a *App) font(f int, size float64) *Font {
+	k := int(size * 10)
+	p := a.fonts[f][k]
 	if p == nil {
 		src := ttfInterface
 		if f == 0 {
-			src = ttfRomain
-			if taille >= 20 {
-				src = ttfTitre
+			src = ttfRegular
+			if size >= 20 {
+				src = ttfTitle
 			}
 		}
-		p = ouvrirPolice(src, taille*L/402)
-		a.polices[f][k] = p
+		p = openFont(src, size*L/402)
+		a.fonts[f][k] = p
 	}
 	return p
 }
 
-// txt écrit s centré verticalement sur yc. x, yc et les tailles sont en unités de maquette ; ancre : 0 gauche, 1 centre, 2 droite.
-func (a *App) txt(p *Police, x, yc float64, s string, g uint8, ancre int) float64 {
-	l := p.largeur(s)
-	px := float32(x*L/402) - l*float32(ancre)/2
-	a.t.ecrire(p, px, u(yc)+int(p.ppem)*35/6400, s, g)
+// txt writes s vertically centered on yc. x, yc and sizes are in design units; anchor: 0 left, 1 center, 2 right.
+func (a *App) txt(p *Font, x, yc float64, s string, g uint8, anchor int) float64 {
+	l := p.width(s)
+	px := float32(x*L/402) - l*float32(anchor)/2
+	a.t.write(p, px, u(yc)+int(p.ppem)*35/6400, s, g)
 	return float64(l) * 402 / L
 }
 
 func rect(x, y, w, h float64) image.Rectangle { return image.Rect(u(x), u(y), u(x+w), u(y+h)) }
 
-// trait remplit un filet ; l'épaisseur ne descend jamais sous un pixel.
-func (a *App) trait(x, y, w, e float64, g uint8) {
+// rule fills a thin line; its thickness never goes below one pixel.
+func (a *App) rule(x, y, w, e float64, g uint8) {
 	r := rect(x, y, w, 0)
 	r.Max.Y = r.Min.Y + max(1, u(e))
-	a.t.remplir(r, g)
+	a.t.fill(r, g)
 }
 
 func (a *App) zone(x, y, w, h float64, tap func()) {
 	a.zones = append(a.zones, zone{r: rect(x, y, w, h), tap: tap})
 }
 
-func (a *App) haut() Ecran { return a.pile[len(a.pile)-1] }
+func (a *App) top() Screen { return a.stack[len(a.stack)-1] }
 
-// montrer redessine l'écran courant et n'envoie au panneau que les bandes qui ont changé.
-func (a *App) montrer(m mode) {
+// show redraws the current screen and only sends the panel the bands that changed.
+func (a *App) show(m mode) {
 	a.zones = a.zones[:0]
-	a.haut().dessiner(a)
+	a.top().draw(a)
 	if a.message != "" {
-		a.t.remplir(rect(0, 497, 402, 46), a.t.encre)
-		a.txt(a.atk(15), 201, 520, a.message, a.t.papier, 1)
+		a.t.fill(rect(0, 497, 402, 46), a.t.ink)
+		a.txt(a.atk(15), 201, 520, a.message, a.t.paper, 1)
 	}
-	if a.demande {
-		a.demanderCable()
+	if a.asking {
+		a.askCable()
 	}
-	a.presenter(m)
+	a.present(m)
 }
 
-func (a *App) presenter(m mode) {
-	if m == propre {
-		copy(a.affiche, a.t.Pix)
-		a.ap.afficher(a.t, a.t.Rect, propre, a.nuitOn)
+func (a *App) present(m mode) {
+	if m == clean {
+		copy(a.shown, a.t.Pix)
+		a.ap.display(a.t, a.t.Rect, clean, a.nuitOn)
 		a.pages = 0
 		return
 	}
-	const joint = 96 // deux changements plus proches que cela partent ensemble
-	debut, fin, x0, x1 := -1, 0, L, 0
-	envoyer := func() {
-		if debut >= 0 {
-			a.ap.afficher(a.t, image.Rect(x0, debut, x1, fin), m, a.nuitOn)
+	const joined = 96 // two changes closer than this leave together
+	start, end, x0, x1 := -1, 0, L, 0
+	send := func() {
+		if start >= 0 {
+			a.ap.display(a.t, image.Rect(x0, start, x1, end), m, a.nuitOn)
 		}
-		debut, x0, x1 = -1, L, 0
+		start, x0, x1 = -1, L, 0
 	}
 	for y := 0; y < H; y++ {
-		n, v := a.t.Pix[y*L:][:L], a.affiche[y*L:][:L]
+		n, v := a.t.Pix[y*L:][:L], a.shown[y*L:][:L]
 		if bytes.Equal(n, v) {
 			continue
 		}
-		if debut >= 0 && y-fin > joint && m != page {
-			envoyer()
+		if start >= 0 && y-end > joined && m != page {
+			send()
 		}
-		if debut < 0 {
-			debut = y
+		if start < 0 {
+			start = y
 		}
-		fin = y + 1
+		end = y + 1
 		i := 0
 		for n[i] == v[i] {
 			i++
@@ -218,81 +218,81 @@ func (a *App) presenter(m mode) {
 		x1 = max(x1, i+1)
 		copy(v, n)
 	}
-	envoyer()
+	send()
 }
 
-// differer dit s'il faut sauter l'affichage : d'autres touchers attendent déjà, seule la dernière page compte.
-func (a *App) differer() bool {
+// postpone tells whether to skip the display: other taps are already waiting, only the last page matters.
+func (a *App) postpone() bool {
 	if len(a.ap.contacts()) >= 2 {
-		a.retard = true
+		a.behind = true
 	}
-	return a.retard && len(a.ap.contacts()) >= 2
+	return a.behind && len(a.ap.contacts()) >= 2
 }
 
-func (a *App) ouvrir(e Ecran) {
-	a.pile = append(a.pile, e)
-	a.montrer(menus)
+func (a *App) open(e Screen) {
+	a.stack = append(a.stack, e)
+	a.show(menus)
 }
 
-func (a *App) retour() {
-	if f, ok := a.haut().(fermable); ok {
-		f.fermer(a)
+func (a *App) back() {
+	if f, ok := a.top().(closable); ok {
+		f.close(a)
 	}
-	if len(a.pile) > 1 {
-		a.pile = a.pile[:len(a.pile)-1]
+	if len(a.stack) > 1 {
+		a.stack = a.stack[:len(a.stack)-1]
 	}
-	a.montrer(menus)
+	a.show(menus)
 }
 
-// toutFermer ne laisse que le premier écran.
-func (a *App) toutFermer() {
-	for i := len(a.pile) - 1; i > 0; i-- {
-		if f, ok := a.pile[i].(fermable); ok {
-			f.fermer(a)
+// closeAll only keeps the first screen.
+func (a *App) closeAll() {
+	for i := len(a.stack) - 1; i > 0; i-- {
+		if f, ok := a.stack[i].(closable); ok {
+			f.close(a)
 		}
 	}
-	a.pile = a.pile[:1]
+	a.stack = a.stack[:1]
 }
 
-func (a *App) accueil() {
-	a.toutFermer()
-	a.pile[0] = a.bibliotheque(enCours)
-	a.montrer(menus)
-	if a.aSynchroniser() { // le livre est fermé : ses citations partent
-		a.synchroniser()
+func (a *App) home() {
+	a.closeAll()
+	a.stack[0] = a.library(inProgress)
+	a.show(menus)
+	if a.toSync() { // the book is closed: its quotes are sent
+		a.sync()
 	}
 }
 
-// ouvert rend la lecture en cours de ce livre, remise au premier plan.
-func (a *App) ouvert(f *Fiche) *Lecture {
-	for i, x := range a.pile {
-		if e, ok := x.(*Lecture); ok && e.f.Chemin == f.Chemin {
-			a.pile = a.pile[:i+1]
+// openReading returns the ongoing reading of this book, brought back to the front.
+func (a *App) openReading(f *Record) *Reading {
+	for i, x := range a.stack {
+		if e, ok := x.(*Reading); ok && e.f.Path == f.Path {
+			a.stack = a.stack[:i+1]
 			return e
 		}
 	}
 	return nil
 }
 
-func (a *App) dire(s string) {
+func (a *App) say(s string) {
 	a.message = s
-	a.montrer(menus)
+	a.show(menus)
 	time.AfterFunc(2500*time.Millisecond, func() {
-		a.taches <- func() {
+		a.tasks <- func() {
 			if a.message == s {
 				a.message = ""
-				if !a.endormi {
-					a.montrer(menus)
+				if !a.asleep {
+					a.show(menus)
 				}
 			}
 		}
 	})
 }
 
-// --- Lumière
+// --- Light
 
-func (a *App) nuitVoulue() bool {
-	switch a.b.etat.Lumiere.Mode {
+func (a *App) wantsNight() bool {
+	switch a.b.state.Light.Mode {
 	case 1:
 		return true
 	case 2:
@@ -302,338 +302,338 @@ func (a *App) nuitVoulue() bool {
 	return false
 }
 
-func (a *App) appliquerLumiere() {
-	l := &a.b.etat.Lumiere
-	a.ap.lumiere(l.Intensite, l.Chaleur)
-	a.nuitOn = a.nuitVoulue()
-	a.t.palette = jour
+func (a *App) applyLight() {
+	l := &a.b.state.Light
+	a.ap.light(l.Brightness, l.Warmth)
+	a.nuitOn = a.wantsNight()
+	a.t.palette = day
 	if a.nuitOn {
-		a.t.palette = nuit
+		a.t.palette = night
 	}
 }
 
-// --- Enregistrement
+// --- Saving
 
-func (a *App) enregistrer() {
-	ecrire := func(quoi *bool, f string, v any) {
-		if !*quoi {
+func (a *App) save() {
+	write := func(what *bool, f string, v any) {
+		if !*what {
 			return
 		}
-		*quoi = false
+		*what = false
 		b, err := json.Marshal(v)
 		if err == nil {
-			err = ecrireFichier(filepath.Join(a.b.dossier, f), b)
+			err = writeFile(filepath.Join(a.b.dir, f), b)
 		}
 		if err != nil {
-			noter("enregistrement", f, err)
+			logln("save", f, err)
 		}
 	}
-	ecrire(&a.sale, "etat.json", &a.b.etat)
-	ecrire(&a.saleEd, "editions.json", a.coffreEditions())
-	ecrire(&a.salePass, "passages.json", a.b.passages)
-	ecrire(&a.saleBib, "biblio.json", a.b.fiches)
+	write(&a.dirty, "etat.json", &a.b.state)
+	write(&a.dirtyEdits, "editions.json", a.vaultEdits())
+	write(&a.dirtyPassages, "passages.json", a.b.passages)
+	write(&a.dirtyLibrary, "biblio.json", a.b.records)
 }
 
-func (a *App) coffreEditions() []Edition {
-	if a.coffre == nil {
+func (a *App) vaultEdits() []Edit {
+	if a.vault == nil {
 		return nil
 	}
-	if e, ok := a.haut().(*Editeur); ok && a.endormi { // une batterie vide ne doit pas emporter la phrase en cours
-		if ed, ok := e.edition(); ok {
-			return append(slices.Clone(a.coffre.editions), ed)
+	if e, ok := a.top().(*Editor); ok && a.asleep { // a flat battery must not take the current sentence with it
+		if ed, ok := e.edit(); ok {
+			return append(slices.Clone(a.vault.edits), ed)
 		}
 	}
-	return a.coffre.editions
+	return a.vault.edits
 }
 
-// examinerNouveaux complète la bibliothèque en arrière-plan ; la liste reste utilisable pendant ce temps.
-func (a *App) examinerNouveaux() {
-	nouveaux, change := a.b.parcourir()
-	a.saleBib = a.saleBib || change
-	if len(nouveaux) == 0 {
+// examineNew completes the library in the background; the list stays usable in the meantime.
+func (a *App) examineNew() {
+	addedAll, changed := a.b.walk()
+	a.dirtyLibrary = a.dirtyLibrary || changed
+	if len(addedAll) == 0 {
 		return
 	}
 	go func() {
-		for i, f := range nouveaux {
-			a.b.examiner(f)
-			dernier := i == len(nouveaux)-1
-			a.taches <- func() {
-				a.b.fiches[f.Chemin] = f
-				for _, t := range tailles {
-					delete(a.b.couvs, f.Chemin+t.suffixe)
+		for i, f := range addedAll {
+			a.b.examine(f)
+			last := i == len(addedAll)-1
+			a.tasks <- func() {
+				a.b.records[f.Path] = f
+				for _, t := range sizes {
+					delete(a.b.covers, f.Path+t.suffix)
 				}
-				a.saleBib = true
-				if _, ok := a.haut().(*Liste); ok && !a.endormi && (dernier || i%6 == 5) {
-					a.montrer(menus)
+				a.dirtyLibrary = true
+				if _, ok := a.top().(*List); ok && !a.asleep && (last || i%6 == 5) {
+					a.show(menus)
 				}
 			}
 		}
 	}()
 }
 
-// prouver : l'écran et le tactile répondent, le démarrage direct est donc bon. Sinon le suivant irait au logiciel Kobo.
-func (a *App) prouver() {
-	if a.essai != "" {
-		os.Remove(a.essai)
-		a.essai = ""
+// proveBoot: the screen and touch respond, so direct startup works. Otherwise the next one would go to the Kobo software.
+func (a *App) proveBoot() {
+	if a.trial != "" {
+		os.Remove(a.trial)
+		a.trial = ""
 	}
 }
 
-// --- Boucle principale : tout l'état est touché par ce seul fil.
+// --- Main loop: all the state is touched by this goroutine only.
 
-func (a *App) boucle() {
-	a.essai = filepath.Join(a.b.dossier, "demarrage.essai")
-	var pose contact
-	var touche bool
-	var actif *zone
-	var tenu, bouge bool
-	attente := time.NewTimer(time.Hour)
-	attente.Stop()
-	veille := time.NewTimer(time.Minute)
-	taps, boutons := a.ap.contacts(), a.ap.touches()
-	_, a.branche = a.ap.batterie()
+func (a *App) loop() {
+	a.trial = filepath.Join(a.b.dir, "demarrage.essai")
+	var placed contact
+	var lastTouch bool
+	var active *zone
+	var held, moved bool
+	pending := time.NewTimer(time.Hour)
+	pending.Stop()
+	sleep := time.NewTimer(time.Minute)
+	taps, buttons := a.ap.contacts(), a.ap.keys()
+	_, a.branch = a.ap.battery()
 	cable := time.NewTicker(2 * time.Second)
 	defer cable.Stop()
-	for !a.fin {
-		if a.retard && len(taps) == 0 && !touche {
-			a.retard = false
-			a.montrer(page)
-			if e, ok := a.haut().(preparable); ok {
-				e.preparer(a)
+	for !a.end {
+		if a.behind && len(taps) == 0 && !lastTouch {
+			a.behind = false
+			a.show(page)
+			if e, ok := a.top().(preparable); ok {
+				e.prepare(a)
 			}
 		}
 		select {
-		case f := <-a.taches:
+		case f := <-a.tasks:
 			f()
-		case <-veille.C:
-			veille.Reset(time.Minute)
-			if a.nuitOn != a.nuitVoulue() && !touche { // mode automatique
-				a.appliquerLumiere()
-				a.montrer(propre)
+		case <-sleep.C:
+			sleep.Reset(time.Minute)
+			if a.nuitOn != a.wantsNight() && !lastTouch { // automatic mode
+				a.applyLight()
+				a.show(clean)
 			}
-			if time.Since(a.dernier) >= time.Duration(a.b.etat.Veille)*time.Minute {
-				a.dormir(true)
-			} else if time.Since(a.dernier) > 50*time.Second {
-				a.enregistrer()
+			if time.Since(a.last) >= time.Duration(a.b.state.SleepAfter)*time.Minute {
+				a.sleep(true)
+			} else if time.Since(a.last) > 50*time.Second {
+				a.save()
 			}
 		case <-cable.C:
-			a.suivreCable()
-		case t := <-boutons:
-			a.prouver()
+			a.trackCable()
+		case t := <-buttons:
+			a.proveBoot()
 			switch t {
-			case marche, rabatFerme:
-				a.dormir(t == marche)
-			case extinction:
-				a.eteindre()
+			case power, coverClosed:
+				a.sleep(t == power)
+			case powerOff:
+				a.turnOff()
 			}
-		case <-attente.C:
-			if !touche || bouge || actif != nil && actif.glisser != nil {
+		case <-pending.C:
+			if !lastTouch || moved || active != nil && active.drag != nil {
 				continue
 			}
-			tenu = true
-			if actif != nil && actif.tenir != nil {
-				actif.tenir()
-			} else if e, ok := a.haut().(tenable); ok {
-				e.tenu(a, pose.x, pose.y, false)
+			held = true
+			if active != nil && active.hold != nil {
+				active.hold()
+			} else if e, ok := a.top().(holdable); ok {
+				e.held(a, placed.x, placed.y, false)
 			}
 		case c, ok := <-taps:
 			if !ok {
 				return
 			}
-			a.dernier = time.Now()
-			switch c.etat {
+			a.last = time.Now()
+			switch c.state {
 			case 0:
-				a.ap.reveiller()
-				a.touche = image.Pt(c.x, c.y)
-				pose, touche, tenu, bouge, actif = c, true, false, false, nil
+				a.ap.wake()
+				a.lastTouch = image.Pt(c.x, c.y)
+				placed, lastTouch, held, moved, active = c, true, false, false, nil
 				for i := len(a.zones) - 1; i >= 0; i-- {
 					if image.Pt(c.x, c.y).In(a.zones[i].r) {
 						z := a.zones[i]
-						actif = &z
+						active = &z
 						break
 					}
 				}
-				if actif != nil && actif.glisser != nil {
-					actif.glisser(fraction(actif.r, c.x), false)
+				if active != nil && active.drag != nil {
+					active.drag(fraction(active.r, c.x), false)
 				} else {
-					attente.Reset(420 * time.Millisecond)
+					pending.Reset(420 * time.Millisecond)
 				}
 			case 1:
-				if !touche {
+				if !lastTouch {
 					continue
 				}
-				if actif != nil && actif.glisser != nil {
-					if len(taps) == 0 { // en retard : seule la dernière position compte
-						actif.glisser(fraction(actif.r, c.x), false)
+				if active != nil && active.drag != nil {
+					if len(taps) == 0 { // running late: only the last position matters
+						active.drag(fraction(active.r, c.x), false)
 					}
 					continue
 				}
-				if abs(c.x-pose.x) > u(9) || abs(c.y-pose.y) > u(9) {
-					bouge = true
+				if abs(c.x-placed.x) > u(9) || abs(c.y-placed.y) > u(9) {
+					moved = true
 				}
-				if tenu && bouge && len(taps) == 0 {
-					if e, ok := a.haut().(tenable); ok {
-						e.tenu(a, c.x, c.y, false)
+				if held && moved && len(taps) == 0 {
+					if e, ok := a.top().(holdable); ok {
+						e.held(a, c.x, c.y, false)
 					}
 				}
 			case 2:
-				a.prouver()
-				if !touche {
+				a.proveBoot()
+				if !lastTouch {
 					continue
 				}
-				touche = false
-				attente.Stop()
-				dx, dy := c.x-pose.x, c.y-pose.y
+				lastTouch = false
+				pending.Stop()
+				dx, dy := c.x-placed.x, c.y-placed.y
 				switch {
-				case actif != nil && actif.glisser != nil:
-					actif.glisser(fraction(actif.r, c.x), true)
-				case tenu:
-					if e, ok := a.haut().(tenable); ok {
-						e.tenu(a, c.x, c.y, true)
+				case active != nil && active.drag != nil:
+					active.drag(fraction(active.r, c.x), true)
+				case held:
+					if e, ok := a.top().(holdable); ok {
+						e.held(a, c.x, c.y, true)
 					}
 				case max(abs(dx), abs(dy)) > u(26):
-					if e, ok := a.haut().(balayable); ok {
+					if e, ok := a.top().(swipeable); ok {
 						d := dx
 						if abs(dy) > abs(dx) {
 							d = dy
 						}
-						e.balayer(a, map[bool]int{true: 1, false: -1}[d < 0])
+						e.swipe(a, map[bool]int{true: 1, false: -1}[d < 0])
 					}
-				case actif != nil && actif.tap != nil:
-					actif.tap()
+				case active != nil && active.tap != nil:
+					active.tap()
 				}
 			}
 		}
 	}
-	a.enregistrer()
+	a.save()
 }
 
 func fraction(r image.Rectangle, x int) float64 {
-	return borne(float64(x-r.Min.X)/float64(r.Dx()), 0, 1)
+	return clamp(float64(x-r.Min.X)/float64(r.Dx()), 0, 1)
 }
 
 func abs(x int) int { return max(x, -x) }
 
-// --- Veille
+// --- Sleep
 
-func (a *App) dormir(eclairee bool) {
-	a.endormi = true
-	if l, ok := a.haut().(*Lecture); ok {
+func (a *App) sleep(lit bool) {
+	a.asleep = true
+	if l, ok := a.top().(*Reading); ok {
 		l.pause(a)
 	}
-	_, saisie := a.haut().(*Editeur)
-	a.saleEd = a.saleEd || saisie
-	a.enregistrer()
+	_, input := a.top().(*Editor)
+	a.dirtyEdits = a.dirtyEdits || input
+	a.save()
 	a.zones = a.zones[:0]
-	a.ecranVeille()
-	a.presenter(propre)
-	a.ap.attendre()
-	envoi := a.coffre.fait
-	if envoi == nil && a.aSynchroniser() {
-		envoi = a.synchroniser()
+	a.sleepScreen()
+	a.present(clean)
+	a.ap.wait()
+	sending := a.vault.done
+	if sending == nil && a.toSync() {
+		sending = a.sync()
 	}
-	pret, reveil := make(chan struct{}), make(chan struct{})
-	if envoi == nil {
-		a.reseau.couper()
-		close(pret)
+	ready, wakeup := make(chan struct{}), make(chan struct{})
+	if sending == nil {
+		a.network.cut()
+		close(ready)
 	} else {
 		go func() {
 			select {
-			case <-envoi:
-				a.reseau.couper()
-			case <-reveil: // la suite se fait éveillée
+			case <-sending:
+				a.network.cut()
+			case <-wakeup: // the rest happens awake
 			}
-			close(pret)
+			close(ready)
 		}()
 	}
-	a.ap.dormir(eclairee, pret)
-	close(reveil)
-	a.endormi, a.dernier = false, time.Now()
-	if saisie {
-		a.saleEd = true
-		a.enregistrer()
+	a.ap.sleep(lit, ready)
+	close(wakeup)
+	a.asleep, a.last = false, time.Now()
+	if input {
+		a.dirtyEdits = true
+		a.save()
 	}
 	for len(a.ap.contacts()) > 0 {
 		<-a.ap.contacts()
 	}
-	for len(a.ap.touches()) > 0 {
-		<-a.ap.touches()
+	for len(a.ap.keys()) > 0 {
+		<-a.ap.keys()
 	}
-	nuitAvant := a.nuitOn
-	a.appliquerLumiere()
-	if l, ok := a.haut().(*Lecture); ok {
-		if nuitAvant != a.nuitOn {
-			l.oublier()
+	wasNight := a.nuitOn
+	a.applyLight()
+	if l, ok := a.top().(*Reading); ok {
+		if wasNight != a.nuitOn {
+			l.forget()
 		}
-		l.dernier = time.Now()
+		l.last = time.Now()
 	}
-	a.montrer(propre)
+	a.show(clean)
 }
 
-func (a *App) quitter() {
-	a.toutFermer()
-	a.fin = true
+func (a *App) quit() {
+	a.closeAll()
+	a.end = true
 }
 
-// --- Câble
+// --- Cable
 
-// Codes rendus à lancer.sh.
+// Codes returned to lancer.sh.
 const (
-	codeConnecter = 3 // partager le disque, puis revenir
-	codeEteindre  = 4
+	exitConnect  = 3 // share the disk, then come back
+	exitPowerOff = 4
 )
 
-func (a *App) eteindre() {
-	a.demande, a.sortie = false, codeEteindre
-	a.quitter()
+func (a *App) turnOff() {
+	a.asking, a.exitCode = false, exitPowerOff
+	a.quit()
 	a.page()
-	a.txt(a.lit(22), 201, 272, "Éteinte", a.t.encre, 1)
-	a.presenter(propre)
-	a.ap.attendre()
-	a.ap.lumiere(0, a.b.etat.Lumiere.Chaleur)
+	a.txt(a.lit(22), 201, 272, "Éteinte", a.t.ink, 1)
+	a.present(clean)
+	a.ap.wait()
+	a.ap.light(0, a.b.state.Light.Warmth)
 }
 
-func (a *App) suivreCable() {
-	_, b := a.ap.batterie()
-	if b == a.branche {
-		a.sans = 0
+func (a *App) trackCable() {
+	_, b := a.ap.battery()
+	if b == a.branch {
+		a.mismatches = 0
 		return
 	}
-	if a.sans++; !b && a.sans < 2 { // au branchement, l'état de charge peut hésiter
+	if a.mismatches++; !b && a.mismatches < 2 { // when plugging in, the charge status can waver
 		return
 	}
-	noter("câble branché :", b)
-	a.sans, a.branche, a.demande = 0, b, b
+	logln("cable plugged in:", b)
+	a.mismatches, a.branch, a.asking = 0, b, b
 	if b {
-		a.dernier = time.Now()
+		a.last = time.Now()
 	}
-	a.montrer(menus)
+	a.show(menus)
 }
 
-func (a *App) demanderCable() {
+func (a *App) askCable() {
 	const y = 353
 	a.zones = a.zones[:0]
-	a.zone(0, 0, 402, 543, func() {}) // rien d'autre ne répond
-	a.t.remplir(rect(0, y, 402, 190), a.t.papier)
-	a.t.remplir(rect(0, y, 402, 2), a.t.encre)
-	a.txt(a.lit(22), 201, y+38, "Connecter à l’ordinateur ?", a.t.encre, 1)
-	a.txt(a.atk(15), 201, y+82, "Charger seulement", a.t.encre, 1)
-	a.zone(0, y+60, 402, 48, func() { a.demande = false; a.montrer(menus) })
-	a.t.remplir(rect(0, 483, 402, 60), a.t.encre)
-	a.txt(a.lit(18), 201, 513, "Connecter", a.t.papier, 1)
-	a.zone(0, 473, 402, 70, a.connecter)
+	a.zone(0, 0, 402, 543, func() {}) // nothing else responds
+	a.t.fill(rect(0, y, 402, 190), a.t.paper)
+	a.t.fill(rect(0, y, 402, 2), a.t.ink)
+	a.txt(a.lit(22), 201, y+38, "Connecter à l’ordinateur ?", a.t.ink, 1)
+	a.txt(a.atk(15), 201, y+82, "Charger seulement", a.t.ink, 1)
+	a.zone(0, y+60, 402, 48, func() { a.asking = false; a.show(menus) })
+	a.t.fill(rect(0, 483, 402, 60), a.t.ink)
+	a.txt(a.lit(18), 201, 513, "Connecter", a.t.paper, 1)
+	a.zone(0, 473, 402, 70, a.connect)
 }
 
-func (a *App) connecter() {
-	a.demande, a.sortie = false, codeConnecter
-	a.quitter()
+func (a *App) connect() {
+	a.asking, a.exitCode = false, exitConnect
+	a.quit()
 	a.page()
-	a.txt(a.lit(22), 201, 272, "Connectée à l’ordinateur", a.t.encre, 1)
-	a.presenter(menus)
-	a.ap.attendre()
+	a.txt(a.lit(22), 201, 272, "Connectée à l’ordinateur", a.t.ink, 1)
+	a.present(menus)
+	a.ap.wait()
 }
 
-// --- Textes courants
+// --- Common texts
 
 func pct(v float64) string {
 	n := int(v + 0.5)
@@ -643,24 +643,24 @@ func pct(v float64) string {
 	return strconv.Itoa(n) + "\u00a0%"
 }
 
-func pluriel(n int, un, plusieurs string) string {
+func plural(n int, un, several string) string {
 	if n > 1 {
-		return strconv.Itoa(n) + " " + plusieurs
+		return strconv.Itoa(n) + " " + several
 	}
 	return strconv.Itoa(n) + " " + un
 }
 
-var moisCourts = [...]string{"janv.", "févr.", "mars", "avril", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."}
+var shortMonths = [...]string{"janv.", "févr.", "mars", "avril", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."}
 
-func moisAnnee(t int64) string {
+func monthYear(t int64) string {
 	if t == 0 {
 		return ""
 	}
 	d := time.Unix(t, 0)
-	return moisCourts[d.Month()-1] + " " + strconv.Itoa(d.Year())
+	return shortMonths[d.Month()-1] + " " + strconv.Itoa(d.Year())
 }
 
-func duree(s int) string {
+func duration(s int) string {
 	h, m := s/3600, s/60%60
 	if h == 0 {
 		return strconv.Itoa(m) + " min"
@@ -668,34 +668,34 @@ func duree(s int) string {
 	return strconv.Itoa(h) + " h " + strconv.Itoa(m/10) + strconv.Itoa(m%10)
 }
 
-// envelopper coupe s en lignes d'au plus l pixels ; au-delà de n lignes, la dernière finit par « … ».
-func envelopper(p *Police, s string, l float32, n int) []string {
+// wrap cuts s into lines of at most l pixels; beyond n lines, the last one ends with "…".
+func wrap(p *Font, s string, l float32, n int) []string {
 	var r []string
-	mots := strings.Split(s, " ")
-	for i := 0; i < len(mots); {
-		li := mots[i]
+	words := strings.Split(s, " ")
+	for i := 0; i < len(words); {
+		li := words[i]
 		i++
-		for i < len(mots) && p.largeur(li+" "+mots[i]) <= l {
-			li += " " + mots[i]
+		for i < len(words) && p.width(li+" "+words[i]) <= l {
+			li += " " + words[i]
 			i++
 		}
-		if len(r) == n-1 && i < len(mots) {
-			return append(r, p.tronquer(li+" "+strings.Join(mots[i:min(len(mots), i+3)], " "), l))
+		if len(r) == n-1 && i < len(words) {
+			return append(r, p.truncate(li+" "+strings.Join(words[i:min(len(words), i+3)], " "), l))
 		}
-		r = append(r, p.tronquer(li, l))
+		r = append(r, p.truncate(li, l))
 	}
 	return r
 }
 
-func supprimer(b *Biblio, f *Fiche) error {
-	if err := os.Remove(b.ouvrable(f)); err != nil {
+func deleteBook(b *Library, f *Record) error {
+	if err := os.Remove(b.openPath(f)); err != nil {
 		return err
 	}
-	for _, t := range tailles {
-		os.Remove(b.fichierCouv(f.Chemin, t.suffixe))
+	for _, t := range sizes {
+		os.Remove(b.coverFile(f.Path, t.suffix))
 	}
-	b.retenirNom(f.Chemin)
-	delete(b.fiches, f.Chemin)
-	delete(b.etat.Suivis, f.Chemin) // les passages restent
+	b.rememberName(f.Path)
+	delete(b.records, f.Path)
+	delete(b.state.Progress, f.Path) // the passages stay
 	return nil
 }

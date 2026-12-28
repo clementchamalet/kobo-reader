@@ -1,9 +1,9 @@
-// Liseuse : lecture d'EPUB et de mangas pour Kobo Clara BW.
+// Liseuse: EPUB and manga reader for the Kobo Clara BW.
 //
-//	liseuse                              sur la liseuse
-//	liseuse catalogue <dossier>          crée ou complète le catalogue des livres à télécharger
-//	liseuse preparer <disque> <dossier>  depuis un ordinateur : couvertures et fiches faites d'avance
-//	liseuse lieux <disque> <dossier>     depuis un ordinateur : place et chapitre des passages repris du logiciel Kobo
+//	liseuse                         on the e-reader
+//	liseuse catalog <folder>        creates or completes the catalog of books to download
+//	liseuse prepare <disk> <folder> from a computer: covers and records made in advance
+//	liseuse places <disk> <folder>  from a computer: position and chapter of the passages taken from the Kobo software
 
 //go:debug x509usefallbackroots=1
 package main
@@ -17,89 +17,89 @@ import (
 )
 
 func main() {
-	if len(os.Args) == 4 && os.Args[1] == "preparer" {
-		preparer(ouvrirBiblio(os.Args[2], os.Args[3]))
+	if len(os.Args) == 4 && os.Args[1] == "prepare" {
+		prepare(openLibrary(os.Args[2], os.Args[3]))
 		return
 	}
-	if len(os.Args) == 4 && os.Args[1] == "lieux" {
-		lieux(ouvrirBiblio(os.Args[2], os.Args[3]))
+	if len(os.Args) == 4 && os.Args[1] == "places" {
+		places(openLibrary(os.Args[2], os.Args[3]))
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "catalogue" {
-		n, err := ouvrirCatalogue(os.Args[2]).actualiser(context.Background(), nouveauToileur())
-		fmt.Println(n, "livres ajoutés au catalogue")
+	if len(os.Args) == 3 && os.Args[1] == "catalog" {
+		n, err := openCatalog(os.Args[2]).refresh(context.Background(), newWebClient())
+		fmt.Println(n, "books added to the catalog")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
 	}
-	const racine = "/mnt/onboard"
-	b := ouvrirBiblio(racine, filepath.Join(racine, ".adds/liseuse"))
-	b.prive = "/usr/local/liseuse"
+	const root = "/mnt/onboard"
+	b := openLibrary(root, filepath.Join(root, ".adds/liseuse"))
+	b.private = "/usr/local/liseuse"
 	debug.SetGCPercent(200)
 	debug.SetMemoryLimit(160 << 20)
-	ap, err := ouvrirAppareil()
+	ap, err := openDevice()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	a := nouvelleApp(ap, b)
-	a.montrer(propre)
-	a.examinerNouveaux()
-	if existe(a.coffre.jetonIci) && a.coffre.jeton() != "" { // il vient d'être déposé : il quitte le disque visible dans tous les cas
-		a.synchroniser()
+	a := newApp(ap, b)
+	a.show(clean)
+	a.examineNew()
+	if exists(a.vault.tokenDrop) && a.vault.token() != "" { // it was just dropped: it leaves the visible disk in any case
+		a.sync()
 	}
-	a.boucle()
-	a.reseau.couper()
-	os.Exit(a.sortie)
+	a.loop()
+	a.network.cut()
+	os.Exit(a.exitCode)
 }
 
-// lieux complète les passages repris du logiciel Kobo : place exacte dans le livre et nom du chapitre.
-func lieux(b *Biblio) {
-	par := map[string][]*Passage{}
+// places completes the passages taken from the Kobo software: exact position in the book and chapter name.
+func places(b *Library) {
+	by := map[string][]*Passage{}
 	for _, p := range b.passages {
-		if f := b.fiches[p.Livre]; p.Ou == "" && f != nil && !f.manga() {
-			par[p.Livre] = append(par[p.Livre], p)
+		if f := b.records[p.Book]; p.Where == "" && f != nil && !f.manga() {
+			by[p.Book] = append(by[p.Book], p)
 		}
 	}
 	n, total := 0, 0
-	for c, ps := range par {
-		f := b.fiches[c]
-		l, err := ouvrirLivre(b.ouvrable(f))
+	for c, ps := range by {
+		f := b.records[c]
+		l, err := openBook(b.openPath(f))
 		if err != nil {
-			noter(c, err)
+			logln(c, err)
 			continue
 		}
-		e := &Lecture{f: f, l: l, chaps: map[int]*chap{}, toc: l.sommaireBrut, j: nouveauJeu(b.etat.Texte)}
-		if len(e.toc) < 3 && len(l.epine) > 3 {
-			if t := l.sommaireDeduit(); len(t) > len(e.toc) {
+		e := &Reading{f: f, l: l, chaps: map[int]*chap{}, toc: l.rawToc, j: newFontSet(b.state.Text)}
+		if len(e.toc) < 3 && len(l.spine) > 3 {
+			if t := l.inferToc(); len(t) > len(e.toc) {
 				e.toc = t
 			}
 		}
 		for _, p := range ps {
 			total++
-			if p.Debut < 0 && !e.situer(p) {
+			if p.Start < 0 && !e.locate(p) {
 				continue
 			}
-			if p.Ou = lieu(f.Titre, e.titreChapitre(p.Chap, p.Debut)); p.Ou != "" {
+			if p.Where = place(f.Title, e.chapterTitle(p.Chap, p.Start)); p.Where != "" {
 				n++
 			}
 		}
-		l.fermer()
+		l.close()
 	}
-	a := &App{b: b, salePass: total > 0}
-	a.enregistrer()
-	fmt.Println(n, "chapitres trouvés pour", total, "passages")
+	a := &App{b: b, dirtyPassages: total > 0}
+	a.save()
+	fmt.Println(n, "chapters found for", total, "passages")
 }
 
-func preparer(b *Biblio) {
-	l, _ := b.parcourir()
+func prepare(b *Library) {
+	l, _ := b.walk()
 	for _, f := range l {
-		b.examiner(f)
-		b.fiches[f.Chemin] = f
+		b.examine(f)
+		b.records[f.Path] = f
 	}
-	a := &App{b: b, saleBib: true}
-	a.enregistrer()
-	fmt.Println(len(l), "fichiers examinés,", len(b.fiches), "en tout")
+	a := &App{b: b, dirtyLibrary: true}
+	a.save()
+	fmt.Println(len(l), "files examined,", len(b.records), "in total")
 }

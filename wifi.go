@@ -18,36 +18,36 @@ import (
 	"time"
 )
 
-// Le Wi-Fi passe par wpa_supplicant, celui de la Kobo. Sa configuration n'est jamais modifiée : les réseaux ajoutés ici sont gardés
-// à côté du jeton, hors du disque visible par le câble, et lui sont donnés à chaque allumage.
+// Wi-Fi goes through wpa_supplicant, the one of the Kobo. Its configuration is never modified: networks added here are kept
+// next to the token, off the disk visible over USB, and handed to it each time Wi-Fi turns on.
 
 var (
-	errInconnu = fmt.Errorf("%w : aucun réseau connu à portée", errWifi)
-	errSecret  = errors.New("mot de passe refusé")
-	errAdresse = errors.New("connecté, mais sans adresse")
+	errUnknown  = fmt.Errorf("%w: no known network in range", errWifi)
+	errPassword = errors.New("password refused")
+	errAddress  = errors.New("connected, but without an address")
 )
 
-// Acces : un réseau ajouté sur la liseuse. La clé est dérivée du mot de passe, qui n'est écrit nulle part ; vide pour un réseau ouvert.
-type Acces struct {
-	Ssid string `json:"ssid"` // en hexadécimal : un nom de réseau n'est pas toujours du texte
-	Cle  string `json:"cle,omitempty"`
+// Access: a network added on the e-reader. The key is derived from the password, which is written nowhere; empty for an open network.
+type Access struct {
+	Ssid string `json:"ssid"` // in hexadecimal: a network name is not always text
+	Key  string `json:"cle,omitempty"`
 }
 
-// Antenne : un réseau à portée.
-type Antenne struct {
+// AccessPoint: a network in range.
+type AccessPoint struct {
 	ssid   string
 	signal int
-	genre  int
+	kind   int
 }
 
 const (
-	netCle = iota
-	netOuvert
-	netAutre // entreprise, WEP, WPA3 seul
+	netKey = iota
+	netOpen
+	netOther // enterprise, WEP, WPA3 only
 )
 
-// cleWifi rend la clé WPA d'un mot de passe, ou "" s'il ne peut pas être bon.
-func cleWifi(ssid, secret string) string {
+// wifiKey returns the WPA key of a password, or "" if it cannot be valid.
+func wifiKey(ssid, secret string) string {
 	if len(secret) == 64 {
 		if _, err := hex.DecodeString(secret); err == nil {
 			return strings.ToLower(secret)
@@ -63,8 +63,8 @@ func cleWifi(ssid, secret string) string {
 	return hex.EncodeToString(b)
 }
 
-// decoderSsid défait l'écriture de wpa_supplicant : \xc3\xa9, \", \\...
-func decoderSsid(s string) string {
+// decodeSSID undoes the escaping of wpa_supplicant: \xc3\xa9, \", \\...
+func decodeSSID(s string) string {
 	var b []byte
 	for i := 0; i < len(s); i++ {
 		if s[i] != '\\' || i+1 == len(s) {
@@ -97,49 +97,49 @@ func decoderSsid(s string) string {
 	return string(b)
 }
 
-// lireAntennes lit « scan_results » : une ligne par borne, réunies par nom, la plus forte d'abord.
-func lireAntennes(s string) (l []Antenne) {
+// parseAccessPoints reads "scan_results": one line per access point, merged by name, strongest first.
+func parseAccessPoints(s string) (l []AccessPoint) {
 	for x := range strings.Lines(s) {
 		c := strings.SplitN(strings.TrimRight(x, "\r\n"), "\t", 5)
 		if len(c) < 5 {
 			continue
 		}
-		a := Antenne{ssid: decoderSsid(c[4]), genre: netOuvert}
+		a := AccessPoint{ssid: decodeSSID(c[4]), kind: netOpen}
 		a.signal, _ = strconv.Atoi(c[2])
 		switch f := c[3]; {
 		case strings.Contains(f, "PSK"):
-			a.genre = netCle
+			a.kind = netKey
 		case strings.Contains(f, "WPA"), strings.Contains(f, "RSN"), strings.Contains(f, "WEP"), strings.Contains(f, "OWE"):
-			a.genre = netAutre
+			a.kind = netOther
 		}
 		if strings.Trim(a.ssid, "\x00") == "" {
 			continue
 		}
-		if i := slices.IndexFunc(l, func(b Antenne) bool { return b.ssid == a.ssid }); i >= 0 {
-			l[i].signal, l[i].genre = max(l[i].signal, a.signal), min(l[i].genre, a.genre)
+		if i := slices.IndexFunc(l, func(b AccessPoint) bool { return b.ssid == a.ssid }); i >= 0 {
+			l[i].signal, l[i].kind = max(l[i].signal, a.signal), min(l[i].kind, a.kind)
 			continue
 		}
 		l = append(l, a)
 	}
-	slices.SortStableFunc(l, func(a, b Antenne) int { return cmp.Compare(b.signal, a.signal) })
+	slices.SortStableFunc(l, func(a, b AccessPoint) int { return cmp.Compare(b.signal, a.signal) })
 	return l
 }
 
 // --- wpa_supplicant
 
-func (r *Reseau) wpa(args ...string) (string, error) {
+func (r *Network) wpa(args ...string) (string, error) {
 	s, err := r.a.ap.wpa(args...)
 	s = strings.TrimSpace(s)
 	if err == nil && strings.HasPrefix(s, "FAIL") {
 		err = errors.New(s)
 	}
 	if err != nil {
-		err = fmt.Errorf("wpa_cli %s : %w", args[0], err) // jamais les arguments : la clé en fait partie
+		err = fmt.Errorf("wpa_cli %s: %w", args[0], err) // never the arguments: the key is one of them
 	}
 	return s, err
 }
 
-func (r *Reseau) statut() map[string]string {
+func (r *Network) status() map[string]string {
 	m := map[string]string{}
 	s, _ := r.wpa("status")
 	for x := range strings.Lines(s) {
@@ -150,9 +150,9 @@ func (r *Reseau) statut() map[string]string {
 	return m
 }
 
-type connu struct{ id, ssid, etat string }
+type knownNet struct{ id, ssid, state string }
 
-func (r *Reseau) connus() (l []connu) {
+func (r *Network) known() (l []knownNet) {
 	s, _ := r.wpa("list_networks")
 	for x := range strings.Lines(s) {
 		c := strings.Split(strings.TrimRight(x, "\r\n"), "\t")
@@ -160,28 +160,28 @@ func (r *Reseau) connus() (l []connu) {
 			continue
 		}
 		if _, err := strconv.Atoi(c[0]); err == nil {
-			l = append(l, connu{c[0], decoderSsid(c[1]), c[len(c)-1]})
+			l = append(l, knownNet{c[0], decodeSSID(c[1]), c[len(c)-1]})
 		}
 	}
 	return l
 }
 
-// ajouter donne un réseau à wpa_supplicant et rend son numéro.
-func (r *Reseau) ajouter(x Acces) (id string, err error) {
+// add gives a network to wpa_supplicant and returns its number.
+func (r *Network) add(x Access) (id string, err error) {
 	if id, err = r.wpa("add_network"); err != nil {
 		return "", err
 	}
 	ls := strings.Fields(id)
 	if len(ls) == 0 {
-		return "", errors.New("wpa_cli add_network : pas de numéro")
+		return "", errors.New("wpa_cli add_network: no number")
 	}
 	id = ls[len(ls)-1]
 	_, err = r.wpa("set_network", id, "ssid", x.Ssid)
 	if err == nil {
-		if x.Cle == "" {
+		if x.Key == "" {
 			_, err = r.wpa("set_network", id, "key_mgmt", "NONE")
 		} else {
-			_, err = r.wpa("set_network", id, "psk", x.Cle)
+			_, err = r.wpa("set_network", id, "psk", x.Key)
 		}
 	}
 	if err != nil {
@@ -191,39 +191,39 @@ func (r *Reseau) ajouter(x Acces) (id string, err error) {
 	return id, nil
 }
 
-// seul retire les autres entrées du même nom : un ancien mot de passe ne doit pas concurrencer le nouveau.
-func (r *Reseau) seul(id, ssid string) {
-	for _, c := range r.connus() {
+// keepOnly removes the other entries with the same name: an old password must not compete with the new one.
+func (r *Network) keepOnly(id, ssid string) {
+	for _, c := range r.known() {
 		if c.ssid == ssid && c.id != id {
 			r.wpa("remove_network", c.id)
 		}
 	}
 }
 
-// preparer allume la puce sans se connecter. mu est tenu.
-func (r *Reseau) preparer() error {
-	if r.puce {
+// prepare turns the chip on without connecting. mu is held.
+func (r *Network) prepare() error {
+	if r.chipOn {
 		return nil
 	}
 	if err := r.a.ap.wifi(true); err != nil {
 		r.a.ap.wifi(false)
-		return fmt.Errorf("%w : %w", errWifi, err)
+		return fmt.Errorf("%w: %w", errWifi, err)
 	}
-	r.puce = true
-	for _, x := range r.lireAcces() {
-		id, err := r.ajouter(x)
+	r.chipOn = true
+	for _, x := range r.loadAccess() {
+		id, err := r.add(x)
 		if err != nil {
-			noter("wifi", err)
+			logln("wifi", err)
 			continue
 		}
 		b, _ := hex.DecodeString(x.Ssid)
-		r.seul(id, string(b))
+		r.keepOnly(id, string(b))
 	}
 	r.wpa("enable_network", "all")
 	return nil
 }
 
-func patienter(ctx context.Context, d time.Duration) error {
+func waitFor(ctx context.Context, d time.Duration) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -232,79 +232,79 @@ func patienter(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// connecter attend l'un des réseaux connus, puis demande une adresse. mu est tenu.
-func (r *Reseau) connecter(ctx context.Context) error {
-	debut := time.Now()
+// connect waits for one of the known networks, then asks for an address. mu is held.
+func (r *Network) connect(ctx context.Context) error {
+	start := time.Now()
 	for i := 0; ; i++ {
-		s := r.statut()
+		s := r.status()
 		if s["wpa_state"] == "COMPLETED" {
-			if err := r.a.ap.adresse(); err != nil {
-				return fmt.Errorf("%w : %w", errWifi, err)
+			if err := r.a.ap.address(); err != nil {
+				return fmt.Errorf("%w: %w", errWifi, err)
 			}
-			r.nommer(decoderSsid(s["ssid"]))
+			r.setName(decodeSSID(s["ssid"]))
 			return nil
 		}
-		passe := time.Since(debut)
-		if passe > 20*pasWifi || passe > 6*pasWifi && i%4 == 0 {
-			vus, connus := r.antennes(), r.connus()
-			aucun := len(vus) > 0 && !slices.ContainsFunc(vus, func(a Antenne) bool {
-				return slices.ContainsFunc(connus, func(c connu) bool { return c.ssid == a.ssid })
+		pass := time.Since(start)
+		if pass > 20*wifiTick || pass > 6*wifiTick && i%4 == 0 {
+			seen, known := r.accessPoints(), r.known()
+			none := len(seen) > 0 && !slices.ContainsFunc(seen, func(a AccessPoint) bool {
+				return slices.ContainsFunc(known, func(c knownNet) bool { return c.ssid == a.ssid })
 			})
-			if aucun || len(connus) == 0 || passe > 20*pasWifi {
-				noter("wifi : état", s["wpa_state"], len(vus), "à portée", len(connus), "connus")
-				if aucun || len(connus) == 0 {
-					return errInconnu
+			if none || len(known) == 0 || pass > 20*wifiTick {
+				logln("wifi: state", s["wpa_state"], len(seen), "in range", len(known), "known")
+				if none || len(known) == 0 {
+					return errUnknown
 				}
-				return fmt.Errorf("%w : pas de connexion", errWifi)
+				return fmt.Errorf("%w: no connection", errWifi)
 			}
 		}
-		if err := patienter(ctx, pasWifi/4); err != nil {
+		if err := waitFor(ctx, wifiTick/4); err != nil {
 			return err
 		}
 	}
 }
 
-// pasWifi : l'unité de temps des attentes, raccourcie par les tests.
-var pasWifi = time.Second
+// wifiTick: the time unit of the waits, shortened by tests.
+var wifiTick = time.Second
 
-func (r *Reseau) antennes() []Antenne {
+func (r *Network) accessPoints() []AccessPoint {
 	s, _ := r.wpa("scan_results")
-	return lireAntennes(s)
+	return parseAccessPoints(s)
 }
 
-// joindre se connecte à un réseau précis. nouveau : avec cette clé, gardée si elle est bonne.
-func (r *Reseau) joindre(ctx context.Context, ssid string, nouveau *Acces) (err error) {
+// join connects to a given network. added: with this key, kept if it works.
+func (r *Network) join(ctx context.Context, ssid string, added *Access) (err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err := r.preparer(); err != nil {
+	if err := r.prepare(); err != nil {
 		return err
 	}
 	id := ""
-	if nouveau != nil {
-		if id, err = r.ajouter(*nouveau); err != nil {
+	if added != nil {
+		if id, err = r.add(*added); err != nil {
 			return err
 		}
 	} else {
-		for _, c := range r.connus() {
+		for _, c := range r.known() {
 			if c.ssid == ssid {
 				id = c.id
 			}
 		}
 		if id == "" {
-			return errInconnu
+			return errUnknown
 		}
 	}
-	r.allume = false
-	r.nommer("")
+	r.lit = false
+	r.setName("")
 	r.w.c.CloseIdleConnections()
 	defer func() {
-		if err != nil && !errors.Is(err, errAdresse) && nouveau != nil {
+		if err != nil && !errors.Is(err, errAddress) && added != nil {
 			r.wpa("remove_network", id)
 		}
-		r.wpa("enable_network", "all") // choisir un réseau avait écarté les autres
+		r.wpa("enable_network", "all") // choosing a network had set the others aside
 		if err != nil {
 			r.wpa("reassociate")
 		}
@@ -312,64 +312,64 @@ func (r *Reseau) joindre(ctx context.Context, ssid string, nouveau *Acces) (err 
 	if _, err = r.wpa("select_network", id); err != nil {
 		return err
 	}
-	echange := false // la borne a répondu et l'on en est au mot de passe
-	for debut := time.Now(); ; {
-		s := r.statut()
+	exchange := false // the access point answered and we are at the password stage
+	for start := time.Now(); ; {
+		s := r.status()
 		if s["wpa_state"] == "COMPLETED" && s["id"] == id {
 			break
 		}
-		echange = echange || s["wpa_state"] == "4WAY_HANDSHAKE"
-		for _, c := range r.connus() {
-			if c.id == id && strings.Contains(c.etat, "TEMP-DISABLED") {
-				return errSecret
+		exchange = exchange || s["wpa_state"] == "4WAY_HANDSHAKE"
+		for _, c := range r.known() {
+			if c.id == id && strings.Contains(c.state, "TEMP-DISABLED") {
+				return errPassword
 			}
 		}
-		if time.Since(debut) > 20*pasWifi {
-			if echange {
-				return errSecret
+		if time.Since(start) > 20*wifiTick {
+			if exchange {
+				return errPassword
 			}
-			return errors.New("ce réseau ne répond pas")
+			return errors.New("this network does not answer")
 		}
-		if err := patienter(ctx, pasWifi/4); err != nil {
+		if err := waitFor(ctx, wifiTick/4); err != nil {
 			return err
 		}
 	}
-	if nouveau != nil {
-		r.seul(id, ssid)
-		if err := r.garder(*nouveau); err != nil {
-			noter("wifi non gardé", err)
+	if added != nil {
+		r.keepOnly(id, ssid)
+		if err := r.keep(*added); err != nil {
+			logln("wifi not saved", err)
 		}
 	}
-	if err := r.a.ap.adresse(); err != nil {
-		noter("wifi", err)
-		return errAdresse
+	if err := r.a.ap.address(); err != nil {
+		logln("wifi", err)
+		return errAddress
 	}
-	r.allume = true
-	r.nommer(ssid)
+	r.lit = true
+	r.setName(ssid)
 	return nil
 }
 
-// --- Réseaux gardés
+// --- Saved networks
 
-func (r *Reseau) fichierAcces() string { return filepath.Join(r.a.b.prive, "reseaux.json") }
+func (r *Network) accessFile() string { return filepath.Join(r.a.b.private, "reseaux.json") }
 
-func (r *Reseau) lireAcces() (l []Acces) {
-	b, err := os.ReadFile(r.fichierAcces())
+func (r *Network) loadAccess() (l []Access) {
+	b, err := os.ReadFile(r.accessFile())
 	if err == nil {
 		err = json.Unmarshal(b, &l)
 	}
 	if err != nil && !os.IsNotExist(err) {
-		noter("réseaux", err)
+		logln("networks", err)
 	}
 	return l
 }
 
-func (r *Reseau) ecrireAcces(l []Acces) error {
+func (r *Network) saveAccess(l []Access) error {
 	b, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
-	f := r.fichierAcces()
+	f := r.accessFile()
 	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 		return err
 	}
@@ -385,124 +385,124 @@ func (r *Reseau) ecrireAcces(l []Acces) error {
 	return os.Rename(f+".nouveau", f)
 }
 
-func (r *Reseau) garder(x Acces) error {
-	l := slices.DeleteFunc(r.lireAcces(), func(y Acces) bool { return y.Ssid == x.Ssid })
-	return r.ecrireAcces(append(l, x))
+func (r *Network) keep(x Access) error {
+	l := slices.DeleteFunc(r.loadAccess(), func(y Access) bool { return y.Ssid == x.Ssid })
+	return r.saveAccess(append(l, x))
 }
 
-// oublier retire un réseau ajouté ici. Ceux du logiciel Kobo ne sont pas à nous.
-func (r *Reseau) oublier(ssid string) error {
+// forget removes a network added here. Those of the Kobo software are not ours.
+func (r *Network) forget(ssid string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	h := hex.EncodeToString([]byte(ssid))
-	if err := r.ecrireAcces(slices.DeleteFunc(r.lireAcces(), func(y Acces) bool { return y.Ssid == h })); err != nil {
+	if err := r.saveAccess(slices.DeleteFunc(r.loadAccess(), func(y Access) bool { return y.Ssid == h })); err != nil {
 		return err
 	}
-	if r.puce {
-		r.seul("", ssid)
-		if r.connecte() == ssid {
-			r.allume = false
-			r.nommer("")
+	if r.chipOn {
+		r.keepOnly("", ssid)
+		if r.connected() == ssid {
+			r.lit = false
+			r.setName("")
 		}
 	}
 	return nil
 }
 
-func (r *Reseau) nommer(s string) {
+func (r *Network) setName(s string) {
 	r.muCtx.Lock()
-	r.nom = s
+	r.name = s
 	r.muCtx.Unlock()
 }
 
-// connecte rend le nom du réseau en service, ou "".
-func (r *Reseau) connecte() string {
+// connected returns the name of the network in use, or "".
+func (r *Network) connected() string {
 	r.muCtx.Lock()
 	defer r.muCtx.Unlock()
-	return r.nom
+	return r.name
 }
 
-// --- Écran : les réseaux à portée
+// --- Screen: the networks in range
 
 type Wifi struct {
-	l       []Antenne
-	connus  map[string]bool
-	siens   map[string]bool // ajoutés ici, donc oubliables
-	etats   map[string]string
-	saisies map[string]string // dernier mot de passe tapé, à corriger s'il est refusé
-	cherche bool
-	etat    string
-	oubli   string
-	n       int
+	l          []AccessPoint
+	known      map[string]bool
+	theirs     map[string]bool // added here, so they can be forgotten
+	states     map[string]string
+	typed      map[string]string // last password typed, to correct if it is refused
+	searching  bool
+	state      string
+	forgetting string
+	n          int
 }
 
-const parPageWifi = 10
+const wifiPerPage = 10
 
-func (a *App) ouvrirWifi() {
-	e := &Wifi{etats: map[string]string{}, saisies: map[string]string{}}
-	a.ouvrir(e)
-	e.chercher(a)
+func (a *App) openWifi() {
+	e := &Wifi{states: map[string]string{}, typed: map[string]string{}}
+	a.open(e)
+	e.search(a)
 }
 
-func (e *Wifi) montrer(a *App) {
-	if a.haut() == Ecran(e) && !a.endormi {
-		a.montrer(menus)
+func (e *Wifi) show(a *App) {
+	if a.top() == Screen(e) && !a.asleep {
+		a.show(menus)
 	}
 }
 
-// chercher : les réseaux s'ajoutent en bas au fil des réponses, sans déplacer ceux déjà lus.
-func (e *Wifi) chercher(a *App) {
-	if e.cherche {
+// search: networks are added at the bottom as answers come in, without moving those already read.
+func (e *Wifi) search(a *App) {
+	if e.searching {
 		return
 	}
-	e.cherche, e.etat = true, ""
-	a.montrer(menus)
-	r, premier := a.reseau, true
-	r.mener(90*time.Second, r.tenir, func(ctx context.Context) error {
+	e.searching, e.state = true, ""
+	a.show(menus)
+	r, first := a.network, true
+	r.runWith(90*time.Second, r.hold, func(ctx context.Context) error {
 		if _, err := r.wpa("scan"); err != nil && !strings.Contains(err.Error(), "BUSY") {
 			return err
 		}
 		for i := range 4 {
-			if err := patienter(ctx, []time.Duration{3, 1, 2, 3}[i]*pasWifi); err != nil {
+			if err := waitFor(ctx, []time.Duration{3, 1, 2, 3}[i]*wifiTick); err != nil {
 				return err
 			}
-			l, connus, siens := r.antennes(), map[string]bool{}, map[string]bool{}
-			for _, c := range r.connus() {
-				connus[c.ssid] = true
+			l, known, theirs := r.accessPoints(), map[string]bool{}, map[string]bool{}
+			for _, c := range r.known() {
+				known[c.ssid] = true
 			}
-			for _, x := range r.lireAcces() {
+			for _, x := range r.loadAccess() {
 				b, _ := hex.DecodeString(x.Ssid)
-				siens[string(b)] = true
+				theirs[string(b)] = true
 			}
 			if len(l) > 0 {
-				a.taches <- func() {
-					e.recevoir(l, connus, siens, premier)
-					premier = false
-					e.montrer(a)
+				a.tasks <- func() {
+					e.receive(l, known, theirs, first)
+					first = false
+					e.show(a)
 				}
 			}
 		}
 		return nil
 	}, func(err error) {
-		e.cherche = false
+		e.searching = false
 		if len(e.l) == 0 {
-			e.etat = "Aucun réseau à portée"
+			e.state = "Aucun réseau à portée"
 		}
 		if err != nil && !errors.Is(err, context.Canceled) {
-			noter("wifi", err)
-			e.etat = "Le Wi-Fi ne répond pas"
+			logln("wifi", err)
+			e.state = "Le Wi-Fi ne répond pas"
 		}
-		e.montrer(a)
+		e.show(a)
 	})
 }
 
-func (e *Wifi) recevoir(l []Antenne, connus, siens map[string]bool, tout bool) {
-	e.connus, e.siens = connus, siens
-	if tout {
-		slices.SortStableFunc(l, func(a, b Antenne) int {
+func (e *Wifi) receive(l []AccessPoint, known, theirs map[string]bool, all bool) {
+	e.known, e.theirs = known, theirs
+	if all {
+		slices.SortStableFunc(l, func(a, b AccessPoint) int {
 			switch {
-			case connus[a.ssid] == connus[b.ssid]:
+			case known[a.ssid] == known[b.ssid]:
 				return 0
-			case connus[a.ssid]:
+			case known[a.ssid]:
 				return -1
 			}
 			return 1
@@ -511,70 +511,70 @@ func (e *Wifi) recevoir(l []Antenne, connus, siens map[string]bool, tout bool) {
 		return
 	}
 	for _, x := range l {
-		if !slices.ContainsFunc(e.l, func(y Antenne) bool { return y.ssid == x.ssid }) {
+		if !slices.ContainsFunc(e.l, func(y AccessPoint) bool { return y.ssid == x.ssid }) {
 			e.l = append(e.l, x)
 		}
 	}
 }
 
-func (e *Wifi) dessiner(a *App) {
+func (e *Wifi) draw(a *App) {
 	a.page()
-	a.flecheRetour()
-	total := max(1, (len(e.l)+parPageWifi-1)/parPageWifi)
-	e.n = borne(e.n, 0, total-1)
-	if e.cherche {
-		a.txt(a.atk(14), marge+largeur, yHaut+1, "Recherche", a.t.moyen, 2)
+	a.backArrow()
+	total := max(1, (len(e.l)+wifiPerPage-1)/wifiPerPage)
+	e.n = clamp(e.n, 0, total-1)
+	if e.searching {
+		a.txt(a.atk(14), margin+width, headerY+1, "Recherche", a.t.average, 2)
 	} else {
-		a.txt(a.atk(14), marge+largeur, yHaut+1, "Actualiser", a.t.encre, 2)
-		a.zone(290, 0, 112, haut, func() { e.chercher(a) })
+		a.txt(a.atk(14), margin+width, headerY+1, "Actualiser", a.t.ink, 2)
+		a.zone(290, 0, 112, top, func() { e.search(a) })
 	}
-	a.folioDe(marge+largeur-88, e.n, total, func() { e.balayer(a, 1) })
+	a.folioOf(margin+width-88, e.n, total, func() { e.swipe(a, 1) })
 	if len(e.l) == 0 {
-		a.txt(a.atk(15), 201, 250, e.etat, a.t.moyen, 1)
+		a.txt(a.atk(15), 201, 250, e.state, a.t.average, 1)
 		return
 	}
-	ici := a.reseau.connecte()
-	var ls []choix
-	vus := e.l[e.n*parPageWifi : min(len(e.l), (e.n+1)*parPageWifi)]
-	for _, x := range vus {
-		v := e.etats[x.ssid]
+	here := a.network.connected()
+	var ls []choice
+	seen := e.l[e.n*wifiPerPage : min(len(e.l), (e.n+1)*wifiPerPage)]
+	for _, x := range seen {
+		v := e.states[x.ssid]
 		switch {
-		case x.ssid == ici:
+		case x.ssid == here:
 			v = "Connecté"
 		case v != "":
-		case x.genre == netAutre:
+		case x.kind == netOther:
 			v = "Non géré"
-		case e.connus[x.ssid]:
+		case e.known[x.ssid]:
 			v = "Enregistré"
-		case x.genre == netOuvert:
+		case x.kind == netOpen:
 			v = "Ouvert"
 		}
-		place := float32(u(largeur-14)) - a.atk(15).largeur(v)
-		ls = append(ls, choix{a.lit(16).tronquer(lisible(x.ssid), place), v, nil})
+		room := float32(u(width-14)) - a.atk(15).width(v)
+		ls = append(ls, choice{a.lit(16).truncate(readable(x.ssid), room), v, nil})
 	}
-	a.lignes(haut, 49, ls)
-	for i, x := range vus {
-		a.zones = append(a.zones, zone{r: rect(0, haut+49*float64(i), 402, 49), tap: func() { e.choisir(a, x) }, tenir: func() { e.oublier(a, x.ssid) }})
+	a.lines(top, 49, ls)
+	for i, x := range seen {
+		a.zones = append(a.zones, zone{r: rect(0, top+49*float64(i), 402, 49), tap: func() { e.choose(a, x) }, hold: func() { e.forget(a, x.ssid) }})
 	}
 }
 
-var reIllisible = regexp.MustCompile(`[\x00-\x1f\x7f]+`)
+var reUnreadable = regexp.MustCompile(`[\x00-\x1f\x7f]+`)
 
-func lisible(s string) string {
-	return strings.TrimSpace(reIllisible.ReplaceAllString(strings.ToValidUTF8(s, "?"), " "))
+func readable(s string) string {
+	return strings.TrimSpace(reUnreadable.ReplaceAllString(strings.ToValidUTF8(s, "?"), " "))
 }
 
-func (e *Wifi) balayer(a *App, sens int) {
-	n := borne(e.n+sens, 0, max(0, (len(e.l)-1)/parPageWifi))
+func (e *Wifi) swipe(a *App, dir int) {
+	n := clamp(e.n+dir, 0, max(0, (len(e.l)-1)/wifiPerPage))
 	if n != e.n {
 		e.n = n
-		a.montrer(menus)
+		a.show(menus)
 	}
 }
 
-func (e *Wifi) occupe() bool {
-	for _, v := range e.etats {
-		if v == enConnexion {
+func (e *Wifi) busy() bool {
+	for _, v := range e.states {
+		if v == connecting {
 			return true
 		}
 	}
@@ -582,101 +582,101 @@ func (e *Wifi) occupe() bool {
 }
 
 const (
-	enConnexion = "Connexion"
-	refuse      = "Mot de passe refusé"
+	connecting = "Connexion"
+	rejected   = "Mot de passe refusé"
 )
 
-func (e *Wifi) choisir(a *App, x Antenne) {
+func (e *Wifi) choose(a *App, x AccessPoint) {
 	switch {
-	case e.occupe() || a.reseau.connecte() == x.ssid:
-	case x.genre == netAutre:
-		a.dire("La liseuse ne gère pas ce type de réseau")
-	case e.connus[x.ssid] && e.etats[x.ssid] != refuse:
-		e.joindre(a, x.ssid, nil)
-	case x.genre == netOuvert:
-		e.joindre(a, x.ssid, &Acces{Ssid: hex.EncodeToString([]byte(x.ssid))})
+	case e.busy() || a.network.connected() == x.ssid:
+	case x.kind == netOther:
+		a.say("La liseuse ne gère pas ce type de réseau")
+	case e.known[x.ssid] && e.states[x.ssid] != rejected:
+		e.join(a, x.ssid, nil)
+	case x.kind == netOpen:
+		e.join(a, x.ssid, &Access{Ssid: hex.EncodeToString([]byte(x.ssid))})
 	default:
-		a.ouvrir(&MotDePasse{e: e, ssid: x.ssid, t: e.saisies[x.ssid], k: Clavier{secret: true}})
+		a.open(&Password{e: e, ssid: x.ssid, t: e.typed[x.ssid], k: Keyboard{secret: true}})
 	}
 }
 
-func (e *Wifi) joindre(a *App, ssid string, nouveau *Acces) {
-	r := a.reseau
-	e.etats[ssid] = enConnexion
-	a.montrer(menus)
-	r.mener(90*time.Second, r.tenir, func(ctx context.Context) error { return r.joindre(ctx, ssid, nouveau) }, func(err error) {
+func (e *Wifi) join(a *App, ssid string, added *Access) {
+	r := a.network
+	e.states[ssid] = connecting
+	a.show(menus)
+	r.runWith(90*time.Second, r.hold, func(ctx context.Context) error { return r.join(ctx, ssid, added) }, func(err error) {
 		switch {
 		case err == nil:
-			delete(e.etats, ssid)
-			delete(e.saisies, ssid)
-			if nouveau != nil {
-				e.connus[ssid], e.siens[ssid] = true, true
+			delete(e.states, ssid)
+			delete(e.typed, ssid)
+			if added != nil {
+				e.known[ssid], e.theirs[ssid] = true, true
 			}
-			if !a.b.etat.WifiSur {
-				a.b.etat.WifiSur, a.sale = true, true
-				a.enregistrer()
+			if !a.b.state.WifiProven {
+				a.b.state.WifiProven, a.dirty = true, true
+				a.save()
 			}
-			if a.coffre.mefiant {
-				a.coffre.mefiant = false
+			if a.vault.wary {
+				a.vault.wary = false
 			}
-			if a.coffre.jeton() != "" { // ce qui attendait un réseau part, si l'onglet Notes est demandé
-				a.synchroniser()
+			if a.vault.token() != "" { // what was waiting for a network is sent, if the Notes tab is enabled
+				a.sync()
 			}
 		case errors.Is(err, context.Canceled):
-			delete(e.etats, ssid)
-		case errors.Is(err, errSecret):
-			e.etats[ssid] = refuse
-		case errors.Is(err, errAdresse):
-			e.etats[ssid] = "Pas d’adresse"
+			delete(e.states, ssid)
+		case errors.Is(err, errPassword):
+			e.states[ssid] = rejected
+		case errors.Is(err, errAddress):
+			e.states[ssid] = "Pas d’adresse"
 		default:
-			e.etats[ssid] = "Échec"
+			e.states[ssid] = "Échec"
 		}
 		if err != nil {
-			noter("wifi", err)
+			logln("wifi", err)
 		}
-		e.montrer(a)
+		e.show(a)
 	})
 }
 
-// oublier demande de tenir deux fois.
-func (e *Wifi) oublier(a *App, ssid string) {
+// forget asks to hold twice.
+func (e *Wifi) forget(a *App, ssid string) {
 	switch {
-	case e.occupe() || !e.siens[ssid]:
-	case e.oubli != ssid:
-		e.oubli = ssid
-		a.dire("Tenir encore pour oublier ce réseau")
+	case e.busy() || !e.theirs[ssid]:
+	case e.forgetting != ssid:
+		e.forgetting = ssid
+		a.say("Tenir encore pour oublier ce réseau")
 	default:
-		e.oubli = ""
-		delete(e.siens, ssid)
-		delete(e.connus, ssid)
-		delete(e.etats, ssid)
-		a.montrer(menus)
-		go func() { // le verrou peut être tenu par une connexion en cours
-			if err := a.reseau.oublier(ssid); err != nil {
-				noter("wifi", err)
+		e.forgetting = ""
+		delete(e.theirs, ssid)
+		delete(e.known, ssid)
+		delete(e.states, ssid)
+		a.show(menus)
+		go func() { // the lock may be held by a connection in progress
+			if err := a.network.forget(ssid); err != nil {
+				logln("wifi", err)
 			}
-			a.taches <- func() { e.montrer(a) }
+			a.tasks <- func() { e.show(a) }
 		}()
 	}
 }
 
-// --- Écran : mot de passe
+// --- Screen: password
 
-type MotDePasse struct {
+type Password struct {
 	e    *Wifi
 	ssid string
 	t    string
-	k    Clavier
+	k    Keyboard
 }
 
-func (e *MotDePasse) dessiner(a *App) {
+func (e *Password) draw(a *App) {
 	a.page()
-	a.flecheRetour()
-	a.txt(a.lit(20), marge, 82, a.lit(20).tronquer(lisible(e.ssid), float32(u(largeur))), a.t.encre, 0)
+	a.backArrow()
+	a.txt(a.lit(20), margin, 82, a.lit(20).truncate(readable(e.ssid), float32(u(width))), a.t.ink, 0)
 	p := a.atk(19)
-	ls := []string{""} // un mot de passe se coupe n'importe où
+	ls := []string{""} // a password breaks anywhere
 	for _, c := range e.t {
-		if k := len(ls) - 1; p.largeur(ls[k]+string(c)) <= float32(u(largeur-6)) {
+		if k := len(ls) - 1; p.width(ls[k]+string(c)) <= float32(u(width-6)) {
 			ls[k] += string(c)
 		} else {
 			ls = append(ls, string(c))
@@ -684,31 +684,31 @@ func (e *MotDePasse) dessiner(a *App) {
 	}
 	y := 138.0
 	if e.t == "" {
-		a.txt(p, marge+6, y, "Mot de passe", a.t.clair, 0)
+		a.txt(p, margin+6, y, "Mot de passe", a.t.faint, 0)
 	}
 	for i, l := range ls {
-		w := a.txt(p, marge, y, l, a.t.encre, 0)
+		w := a.txt(p, margin, y, l, a.t.ink, 0)
 		if i == len(ls)-1 {
-			a.trait(marge+w+2, y-11, 1.6, 22, a.t.encre)
+			a.rule(margin+w+2, y-11, 1.6, 22, a.t.ink)
 		}
 		y += 28
 	}
-	e.k.dessiner(a, func(s string) { e.t += s; a.montrer(menus) }, func() {
+	e.k.draw(a, func(s string) { e.t += s; a.show(menus) }, func() {
 		if r := []rune(e.t); len(r) > 0 {
 			e.t = string(r[:len(r)-1])
-			a.montrer(menus)
+			a.show(menus)
 		}
-	}, func() { e.t = ""; a.montrer(menus) }, false, false, func() { e.valider(a) })
-	a.txt(a.atk(15), marge+largeur, 519, "Connecter", a.t.encre, 2)
+	}, func() { e.t = ""; a.show(menus) }, false, false, func() { e.confirm(a) })
+	a.txt(a.atk(15), margin+width, 519, "Connecter", a.t.ink, 2)
 }
 
-func (e *MotDePasse) valider(a *App) {
-	cle := cleWifi(e.ssid, e.t)
-	if cle == "" {
-		a.dire("Il faut de 8 à 63 caractères")
+func (e *Password) confirm(a *App) {
+	key := wifiKey(e.ssid, e.t)
+	if key == "" {
+		a.say("Il faut de 8 à 63 caractères")
 		return
 	}
-	e.e.saisies[e.ssid] = e.t
-	a.retour()
-	e.e.joindre(a, e.ssid, &Acces{hex.EncodeToString([]byte(e.ssid)), cle})
+	e.e.typed[e.ssid] = e.t
+	a.back()
+	e.e.join(a, e.ssid, &Access{hex.EncodeToString([]byte(e.ssid)), key})
 }

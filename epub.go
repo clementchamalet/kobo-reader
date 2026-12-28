@@ -27,101 +27,101 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-const maxFichier = 64 << 20 // aucun fichier interne plus gros n'est lu
+const maxFile = 64 << 20 // no larger internal file is read
 
 type style uint8
 
 const (
-	italique style = 1 << iota
-	gras
-	exposant
+	italic style = 1 << iota
+	bold
+	superscript
 )
 
-type morceau struct {
-	texte string
+type textRun struct {
+	text  string
 	style style
-	lien  string // « fichier#ancre » d'un appel de note, ou chemin d'une note Obsidian
+	link  string // "file#anchor" of a footnote mark, or path of an Obsidian note
 }
 
-type genre uint8
+type kind uint8
 
 const (
-	paragraphe genre = iota
-	titre
+	paragraph kind = iota
+	title
 	figure
-	filet
+	separator
 )
 
-type alignement uint8
+type alignment uint8
 
 const (
-	justifie alignement = iota
-	gauche
-	centre
-	droite
+	justified alignment = iota
+	left
+	center
+	right
 )
 
-// Bloc : un paragraphe, un titre, une image ou un filet.
-type Bloc struct {
-	genre    genre
-	niveau   int
-	morceaux []morceau
-	align    alignement
-	alinea   bool
-	cite     int  // niveaux de retrait
-	saut     bool // commence une page
-	image    string
-	debut    int // position du premier caractère dans le chapitre
-	ancres   []string
-	respire  bool // un blanc le sépare du suivant
-	// Notes Obsidian : espacements serrés, listes.
-	note    bool
-	puce    string
-	retrait int // niveaux de liste
-	src     int // ligne d'origine dans la note, à partir de 1
+// Block: a paragraph, a title, an image or a rule.
+type Block struct {
+	kind      kind
+	level     int
+	runs      []textRun
+	align     alignment
+	indent    bool
+	quoted    int  // indentation levels
+	pageBreak bool // starts a page
+	image     string
+	start     int // position of the first character in the chapter
+	anchors   []string
+	breath    bool // a blank separates it from the next one
+	// Obsidian notes: tight spacing, lists.
+	note      bool
+	chipOn    string
+	listLevel int // list levels
+	src       int // original line in the note, starting at 1
 }
 
-func (b *Bloc) texte() string {
+func (b *Block) text() string {
 	var s strings.Builder
-	for _, m := range b.morceaux {
-		s.WriteString(m.texte)
+	for _, m := range b.runs {
+		s.WriteString(m.text)
 	}
 	return s.String()
 }
 
-type entree struct {
-	titre    string
-	niveau   int
-	chapitre int
-	ancre    string
-	debut    int
+type entry struct {
+	title   string
+	level   int
+	chapter int
+	anchor  string
+	start   int
 }
 
-// Livre ouvert. Le chapitre est un fichier de l'épine de l'EPUB.
-type Livre struct {
-	z            *zip.ReadCloser
-	fichiers     map[string]*zip.File
-	base         string
-	titre        string
-	auteur       string
-	langue       string
-	couverture   string
-	epine        []string
-	poids        []int64
-	total        int64
-	sommaireBrut []entree
-	css          sync.Map // feuille -> []regle
-	dims         sync.Map // image -> image.Point
+// An open book. A chapter is a file of the EPUB spine.
+type Book struct {
+	z      *zip.ReadCloser
+	files  map[string]*zip.File
+	base   string
+	title  string
+	author string
+	lang   string
+	cover  string
+	spine  []string
+	weight []int64
+	total  int64
+	rawToc []entry
+	css    sync.Map // sheet -> []cssRule
+	dims   sync.Map // image -> image.Point
 }
 
 type opf struct {
 	Meta struct {
-		Titre   []string `xml:"title"`
-		Auteurs []string `xml:"creator"`
-		Langue  string   `xml:"language"`
+		Title   []string `xml:"title"`
+		Authors []string `xml:"creator"`
+		Lang    string   `xml:"language"`
 		Metas   []struct {
-			Nom     string `xml:"name,attr"`
-			Contenu string `xml:"content,attr"`
+			Name    string `xml:"name,attr"`
+			Content string `xml:"content,attr"`
 		} `xml:"meta"`
 	} `xml:"metadata"`
 	Items []struct {
@@ -130,30 +130,30 @@ type opf struct {
 		Type  string `xml:"media-type,attr"`
 		Props string `xml:"properties,attr"`
 	} `xml:"manifest>item"`
-	Epine struct {
+	Spine struct {
 		Toc  string `xml:"toc,attr"`
 		Refs []struct {
-			ID       string `xml:"idref,attr"`
-			Lineaire string `xml:"linear,attr"`
+			ID     string `xml:"idref,attr"`
+			Linear string `xml:"linear,attr"`
 		} `xml:"itemref"`
 	} `xml:"spine"`
 }
 
-func decoder(b []byte, v any) error {
-	d := xml.NewDecoder(bytes.NewReader(utf8Sur(b)))
+func decodeXML(b []byte, v any) error {
+	d := xml.NewDecoder(bytes.NewReader(safeUTF8(b)))
 	d.Strict = false
 	d.Entity = xml.HTMLEntity
 	d.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
 	return d.Decode(v)
 }
 
-// utf8Sur : tout est en UTF-8, sauf de vieux fichiers en UTF-16 ou windows-1252.
-func utf8Sur(b []byte) []byte {
+// safeUTF8: everything is in UTF-8, except old files in UTF-16 or windows-1252.
+func safeUTF8(b []byte) []byte {
 	if len(b) > 1 && (b[0] == 0xff && b[1] == 0xfe || b[0] == 0xfe && b[1] == 0xff) {
-		petit := b[0] == 0xff
+		small := b[0] == 0xff
 		var u []uint16
 		for i := 2; i+1 < len(b); i += 2 {
-			if petit {
+			if small {
 				u = append(u, uint16(b[i])|uint16(b[i+1])<<8)
 			} else {
 				u = append(u, uint16(b[i+1])|uint16(b[i])<<8)
@@ -169,127 +169,127 @@ func utf8Sur(b []byte) []byte {
 	return b
 }
 
-func ouvrirLivre(chemin string) (*Livre, error) {
-	z, err := zip.OpenReader(chemin)
+func openBook(path string) (*Book, error) {
+	z, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, err
 	}
-	l := &Livre{z: z, fichiers: map[string]*zip.File{}}
+	l := &Book{z: z, files: map[string]*zip.File{}}
 	for _, f := range z.File {
-		l.fichiers[f.Name] = f
+		l.files[f.Name] = f
 	}
-	if err := l.charger(); err != nil {
+	if err := l.load(); err != nil {
 		z.Close()
 		return nil, err
 	}
 	return l, nil
 }
 
-func (l *Livre) fermer() { l.z.Close() }
+func (l *Book) close() { l.z.Close() }
 
-func (l *Livre) lire(nom string) ([]byte, error) {
-	f := l.fichiers[nom]
+func (l *Book) read(name string) ([]byte, error) {
+	f := l.files[name]
 	if f == nil {
-		for n, g := range l.fichiers { // certains EPUB se trompent de casse
-			if strings.EqualFold(n, nom) {
+		for n, g := range l.files { // some EPUBs get the case wrong
+			if strings.EqualFold(n, name) {
 				f = g
 				break
 			}
 		}
 	}
 	if f == nil {
-		return nil, errors.New("absent du livre : " + nom)
+		return nil, errors.New("missing from the book: " + name)
 	}
-	return extraire(f)
+	return extract(f)
 }
 
-func resoudre(base, href string) (string, string) {
-	href, ancre, _ := strings.Cut(href, "#")
+func resolve(base, href string) (string, string) {
+	href, anchor, _ := strings.Cut(href, "#")
 	if d, err := url.PathUnescape(href); err == nil {
 		href = d
 	}
 	if href == "" {
-		return base, ancre
+		return base, anchor
 	}
-	return path.Clean(path.Join(path.Dir(base), href)), ancre
+	return path.Clean(path.Join(path.Dir(base), href)), anchor
 }
 
-func (l *Livre) charger() error {
-	b, err := l.lire("META-INF/container.xml")
+func (l *Book) load() error {
+	b, err := l.read("META-INF/container.xml")
 	if err != nil {
 		return err
 	}
 	var c struct {
-		Racines []struct {
-			Chemin string `xml:"full-path,attr"`
+		Roots []struct {
+			Path string `xml:"full-path,attr"`
 		} `xml:"rootfiles>rootfile"`
 	}
-	if err := decoder(b, &c); err != nil || len(c.Racines) == 0 {
-		return errors.New("EPUB sans sommaire technique")
+	if err := decodeXML(b, &c); err != nil || len(c.Roots) == 0 {
+		return errors.New("EPUB without a package document")
 	}
-	l.base = c.Racines[0].Chemin
-	if b, err = l.lire(l.base); err != nil {
+	l.base = c.Roots[0].Path
+	if b, err = l.read(l.base); err != nil {
 		return err
 	}
 	var o opf
-	if err := decoder(b, &o); err != nil {
+	if err := decodeXML(b, &o); err != nil {
 		return err
 	}
-	if len(o.Meta.Titre) > 0 {
-		l.titre = espaces(o.Meta.Titre[0])
+	if len(o.Meta.Title) > 0 {
+		l.title = squeezeSpaces(o.Meta.Title[0])
 	}
-	if len(o.Meta.Auteurs) > 0 {
-		l.auteur = espaces(o.Meta.Auteurs[0])
+	if len(o.Meta.Authors) > 0 {
+		l.author = squeezeSpaces(o.Meta.Authors[0])
 	}
-	l.langue = strings.ToLower(o.Meta.Langue)
+	l.lang = strings.ToLower(o.Meta.Lang)
 	href, types, nav := map[string]string{}, map[string]string{}, ""
-	idCouv := ""
+	coverID := ""
 	for _, m := range o.Meta.Metas {
-		if m.Nom == "cover" {
-			idCouv = m.Contenu
+		if m.Name == "cover" {
+			coverID = m.Content
 		}
 	}
 	for _, i := range o.Items {
-		href[i.ID], _ = resoudre(l.base, i.Href)
+		href[i.ID], _ = resolve(l.base, i.Href)
 		types[i.ID] = i.Type
 		if strings.Contains(i.Props, "nav") {
 			nav = href[i.ID]
 		}
-		estImage := strings.HasPrefix(i.Type, "image/")
-		if estImage && (strings.Contains(i.Props, "cover-image") || i.ID == idCouv) {
-			l.couverture = href[i.ID]
+		isImage := strings.HasPrefix(i.Type, "image/")
+		if isImage && (strings.Contains(i.Props, "cover-image") || i.ID == coverID) {
+			l.cover = href[i.ID]
 		}
 	}
-	if l.couverture == "" {
+	if l.cover == "" {
 		for _, i := range o.Items {
 			s := strings.ToLower(i.ID + i.Href)
 			if strings.HasPrefix(i.Type, "image/") && (strings.Contains(s, "cover") || strings.Contains(s, "couv")) {
-				l.couverture = href[i.ID]
+				l.cover = href[i.ID]
 				break
 			}
 		}
 	}
-	for _, r := range o.Epine.Refs {
+	for _, r := range o.Spine.Refs {
 		n := href[r.ID]
-		if f := l.fichiers[n]; f != nil {
-			l.epine = append(l.epine, n)
+		if f := l.files[n]; f != nil {
+			l.spine = append(l.spine, n)
 			p := int64(f.UncompressedSize64) + 1
-			l.poids = append(l.poids, p)
+			l.weight = append(l.weight, p)
 			l.total += p
 		}
 	}
-	if len(l.epine) == 0 {
-		return errors.New("EPUB sans texte")
+	if len(l.spine) == 0 {
+		return errors.New("EPUB without text")
 	}
-	l.lireSommaire(nav, href[o.Epine.Toc])
+	l.readToc(nav, href[o.Spine.Toc])
 	return nil
 }
 
-func espaces(s string) string { return strings.Join(strings.Fields(s), " ") }
+func squeezeSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-func (l *Livre) indice(nom string) int {
-	for i, e := range l.epine {
-		if e == nom {
+func (l *Book) indexOf(name string) int {
+	for i, e := range l.spine {
+		if e == name {
 			return i
 		}
 	}
@@ -297,228 +297,228 @@ func (l *Livre) indice(nom string) int {
 }
 
 type navPoint struct {
-	Titre string `xml:"navLabel>text"`
-	Lien  struct {
+	Title string `xml:"navLabel>text"`
+	Link  struct {
 		Src string `xml:"src,attr"`
 	} `xml:"content"`
-	Enfants []navPoint `xml:"navPoint"`
+	Children []navPoint `xml:"navPoint"`
 }
 
-func (l *Livre) lireSommaire(nav, ncx string) {
-	ajouter := func(base, t, href string, niveau int) {
-		n, a := resoudre(base, href)
-		if i := l.indice(n); i >= 0 && espaces(t) != "" {
-			l.sommaireBrut = append(l.sommaireBrut, entree{titre: espaces(t), niveau: niveau, chapitre: i, ancre: a})
+func (l *Book) readToc(nav, ncx string) {
+	add := func(base, t, href string, level int) {
+		n, a := resolve(base, href)
+		if i := l.indexOf(n); i >= 0 && squeezeSpaces(t) != "" {
+			l.rawToc = append(l.rawToc, entry{title: squeezeSpaces(t), level: level, chapter: i, anchor: a})
 		}
 	}
-	if b, err := l.lire(ncx); err == nil {
+	if b, err := l.read(ncx); err == nil {
 		var x struct {
 			Points []navPoint `xml:"navMap>navPoint"`
 		}
-		if decoder(b, &x) == nil {
-			var parcourir func([]navPoint, int)
-			parcourir = func(ps []navPoint, n int) {
+		if decodeXML(b, &x) == nil {
+			var walk func([]navPoint, int)
+			walk = func(ps []navPoint, n int) {
 				for _, p := range ps {
-					ajouter(ncx, p.Titre, p.Lien.Src, n)
-					parcourir(p.Enfants, n+1)
+					add(ncx, p.Title, p.Link.Src, n)
+					walk(p.Children, n+1)
 				}
 			}
-			parcourir(x.Points, 0)
+			walk(x.Points, 0)
 		}
 	}
-	if len(l.sommaireBrut) > 0 {
+	if len(l.rawToc) > 0 {
 		return
 	}
-	if b, err := l.lire(nav); err == nil {
-		racine, err := html.Parse(bytes.NewReader(b))
+	if b, err := l.read(nav); err == nil {
+		root, err := html.Parse(bytes.NewReader(b))
 		if err != nil {
 			return
 		}
-		var parcourir func(*html.Node, int, bool)
-		parcourir = func(n *html.Node, niveau int, dedans bool) {
+		var walk func(*html.Node, int, bool)
+		walk = func(n *html.Node, level int, within bool) {
 			if n.Type == html.ElementNode {
 				switch n.Data {
 				case "nav":
-					dedans = !strings.Contains(attr(n, "epub:type"), "page-list") && !strings.Contains(attr(n, "epub:type"), "landmarks")
+					within = !strings.Contains(attr(n, "epub:type"), "page-list") && !strings.Contains(attr(n, "epub:type"), "landmarks")
 				case "ol":
-					niveau++
+					level++
 				case "a":
-					if dedans {
-						ajouter(nav, texteDe(n), attr(n, "href"), max(niveau-1, 0))
+					if within {
+						add(nav, textOf(n), attr(n, "href"), max(level-1, 0))
 					}
 				}
 			}
 			for e := n.FirstChild; e != nil; e = e.NextSibling {
-				parcourir(e, niveau, dedans)
+				walk(e, level, within)
 			}
 		}
-		parcourir(racine, 0, false)
+		walk(root, 0, false)
 	}
 }
 
-func attr(n *html.Node, nom string) string {
+func attr(n *html.Node, name string) string {
 	for _, a := range n.Attr {
-		if a.Key == nom || a.Namespace+":"+a.Key == nom {
+		if a.Key == name || a.Namespace+":"+a.Key == name {
 			return a.Val
 		}
 	}
 	return ""
 }
 
-func texteDe(n *html.Node) string {
+func textOf(n *html.Node) string {
 	if n.Type == html.TextNode {
 		return n.Data
 	}
 	var s strings.Builder
 	for e := n.FirstChild; e != nil; e = e.NextSibling {
-		s.WriteString(texteDe(e))
+		s.WriteString(textOf(e))
 	}
 	return s.String()
 }
 
-// --- CSS : seulement ce qui change la lecture.
+// --- CSS: only what changes reading.
 
 type props struct {
-	italique, gras int8 // -1 non, 0 hérité, 1 oui
-	align          string
-	alinea         int8
-	cache, saut    bool
-	exposant       bool
+	italic, bold     int8 // -1 no, 0 inherited, 1 yes
+	align            string
+	indent           int8
+	cache, pageBreak bool
+	superscript      bool
 }
 
-type regle struct {
-	balise, classe string
-	p              props
+type cssRule struct {
+	tag, class string
+	p          props
 }
 
 var (
-	reCommentaire = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	reRegle       = regexp.MustCompile(`(?s)([^{}]+)\{([^{}]*)\}`)
-	reSelecteur   = regexp.MustCompile(`^([a-zA-Z][\w-]*)?(?:\.([\w-]+))?$`)
-	reRomain      = regexp.MustCompile(`^(?:M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))\.?$`)
+	reComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	reRule     = regexp.MustCompile(`(?s)([^{}]+)\{([^{}]*)\}`)
+	reSelector = regexp.MustCompile(`^([a-zA-Z][\w-]*)?(?:\.([\w-]+))?$`)
+	reRoman    = regexp.MustCompile(`^(?:M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))\.?$`)
 )
 
-func lireProps(s string) (p props) {
+func parseProps(s string) (p props) {
 	for _, d := range strings.Split(s, ";") {
 		n, v, _ := strings.Cut(d, ":")
 		n, v = strings.ToLower(strings.TrimSpace(n)), strings.ToLower(strings.TrimSpace(strings.Replace(v, "!important", "", 1)))
 		switch n {
 		case "font-style":
-			p.italique = map[bool]int8{true: 1, false: -1}[v == "italic" || v == "oblique"]
+			p.italic = map[bool]int8{true: 1, false: -1}[v == "italic" || v == "oblique"]
 		case "font-weight":
 			w, _ := strconv.Atoi(v)
-			p.gras = map[bool]int8{true: 1, false: -1}[v == "bold" || v == "bolder" || w >= 600]
+			p.bold = map[bool]int8{true: 1, false: -1}[v == "bold" || v == "bolder" || w >= 600]
 		case "text-align":
 			p.align = v
 		case "text-indent":
 			f, _ := strconv.ParseFloat(strings.TrimRight(v, "abcdefghijklmnopqrstuvwxyz%"), 64)
-			p.alinea = map[bool]int8{true: 1, false: -1}[f > 0]
+			p.indent = map[bool]int8{true: 1, false: -1}[f > 0]
 		case "display":
 			p.cache = v == "none"
 		case "vertical-align":
-			p.exposant = v == "super"
+			p.superscript = v == "super"
 		case "page-break-before", "break-before":
-			p.saut = v == "always" || v == "page" || v == "left" || v == "right"
+			p.pageBreak = v == "always" || v == "page" || v == "left" || v == "right"
 		}
 	}
 	return p
 }
 
-func lireCSS(s string) (rs []regle) {
-	for _, m := range reRegle.FindAllStringSubmatch(reCommentaire.ReplaceAllString(s, ""), -1) {
-		p := lireProps(m[2])
+func parseCSS(s string) (rs []cssRule) {
+	for _, m := range reRule.FindAllStringSubmatch(reComment.ReplaceAllString(s, ""), -1) {
+		p := parseProps(m[2])
 		if p == (props{}) {
 			continue
 		}
 		for _, sel := range strings.Split(m[1], ",") {
-			if x := reSelecteur.FindStringSubmatch(strings.TrimSpace(sel)); x != nil && x[0] != "" {
-				rs = append(rs, regle{strings.ToLower(x[1]), x[2], p})
+			if x := reSelector.FindStringSubmatch(strings.TrimSpace(sel)); x != nil && x[0] != "" {
+				rs = append(rs, cssRule{strings.ToLower(x[1]), x[2], p})
 			}
 		}
 	}
 	return rs
 }
 
-func (p *props) fusionner(q props) {
-	if q.italique != 0 {
-		p.italique = q.italique
+func (p *props) merge(q props) {
+	if q.italic != 0 {
+		p.italic = q.italic
 	}
-	if q.gras != 0 {
-		p.gras = q.gras
+	if q.bold != 0 {
+		p.bold = q.bold
 	}
 	if q.align != "" {
 		p.align = q.align
 	}
-	if q.alinea != 0 {
-		p.alinea = q.alinea
+	if q.indent != 0 {
+		p.indent = q.indent
 	}
-	p.cache, p.saut, p.exposant = p.cache || q.cache, p.saut || q.saut, p.exposant || q.exposant
+	p.cache, p.pageBreak, p.superscript = p.cache || q.cache, p.pageBreak || q.pageBreak, p.superscript || q.superscript
 }
 
-// --- Lecture d'un chapitre
+// --- Reading a chapter
 
-type lecteur struct {
-	l       *Livre
-	nom     string
-	regles  []regle
-	blocs   []Bloc
-	courant *Bloc
-	ancres  []string
-	pos     int
-	espace  bool // un blanc attend d'être écrit
-	saut    bool
-	tout    bool // même le texte masqué : certaines notes de bas de page le sont
+type chapterReader struct {
+	l         *Book
+	name      string
+	rules     []cssRule
+	blocks    []Block
+	current   *Block
+	anchors   []string
+	pos       int
+	space     bool // a blank is waiting to be written
+	pageBreak bool
+	all       bool // even hidden text: some footnotes are
 }
 
-type contexte struct {
+type inherited struct {
 	style  style
 	align  string
-	alinea int8
-	cite   int
-	niveau int
+	indent int8
+	quoted int
+	level  int
 	pre    bool
-	lien   string
+	link   string
 }
 
-var balisesBloc = map[string]bool{"p": true, "div": true, "section": true, "article": true, "blockquote": true, "li": true, "ul": true, "ol": true,
+var blockTags = map[string]bool{"p": true, "div": true, "section": true, "article": true, "blockquote": true, "li": true, "ul": true, "ol": true,
 	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "table": true, "tr": true, "td": true, "th": true, "dl": true, "dt": true, "dd": true,
 	"figure": true, "figcaption": true, "header": true, "footer": true, "aside": true, "main": true, "pre": true, "center": true, "body": true, "nav": true, "address": true}
 
-// chapitre lit un fichier de l'épine. repere est un chemin de nœuds du logiciel Kobo (« /1/4/174/2 ») à marquer d'une ancre.
-func (l *Livre) chapitre(i int, repere string) ([]Bloc, error) {
-	return l.lireTexte(l.epine[i], repere, false)
+// chapter reads a file of the spine. bookmark is a node path from the Kobo software ("/1/4/174/2") to mark with an anchor.
+func (l *Book) chapter(i int, bookmark string) ([]Block, error) {
+	return l.readText(l.spine[i], bookmark, false)
 }
 
-func (l *Livre) lireTexte(nom, repere string, tout bool) ([]Bloc, error) {
-	b, err := l.lire(nom)
+func (l *Book) readText(name, bookmark string, all bool) ([]Block, error) {
+	b, err := l.read(name)
 	if err != nil {
 		return nil, err
 	}
-	b = norm.NFC.Bytes(utf8Sur(b))
-	// <title/> ou <script/> auto-fermés avaleraient tout le chapitre dans un analyseur HTML.
-	b = reAutoFerme.ReplaceAll(b, []byte("<$1$2></$1>"))
-	racine, err := html.Parse(bytes.NewReader(b))
+	b = norm.NFC.Bytes(safeUTF8(b))
+	// self-closed <title/> or <script/> would swallow the whole chapter in an HTML parser.
+	b = reSelfClosed.ReplaceAll(b, []byte("<$1$2></$1>"))
+	root, err := html.Parse(bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
-	if repere != "" {
-		marquer(racine, repere)
+	if bookmark != "" {
+		markPath(root, bookmark)
 	}
-	x := &lecteur{l: l, nom: nom, tout: tout}
-	x.visiter(racine, contexte{})
-	x.finir()
-	return x.blocs, nil
+	x := &chapterReader{l: l, name: name, all: all}
+	x.visit(root, inherited{})
+	x.finish()
+	return x.blocks, nil
 }
 
-const ancreRepere = "\x00repere"
+const bookmarkAnchor = "\x00repere"
 
-// marquer suit les indices pairs (éléments) du chemin ; les impairs désignent du texte dans l'élément atteint.
-func marquer(racine *html.Node, chemin string) {
-	n := racine.FirstChild
+// markPath follows the even indexes (elements) of the path; odd ones designate text inside the element reached.
+func markPath(root *html.Node, path string) {
+	n := root.FirstChild
 	for n != nil && n.Type != html.ElementNode {
 		n = n.NextSibling
 	}
-	for i, m := range strings.Split(strings.Trim(chemin, "/"), "/") {
+	for i, m := range strings.Split(strings.Trim(path, "/"), "/") {
 		k, _ := strconv.Atoi(m)
 		if i == 0 {
 			continue
@@ -540,169 +540,169 @@ func marquer(racine *html.Node, chemin string) {
 		n = e
 	}
 	if n != nil {
-		n.Attr = append([]html.Attribute{{Key: "id", Val: ancreRepere}}, n.Attr...)
+		n.Attr = append([]html.Attribute{{Key: "id", Val: bookmarkAnchor}}, n.Attr...)
 	}
 }
 
-var reAutoFerme = regexp.MustCompile(`<(title|script|style|a|i|b|em|strong|span|p|div|sup|sub|td|h[1-6])\b([^<>]*)/>`)
+var reSelfClosed = regexp.MustCompile(`<(title|script|style|a|i|b|em|strong|span|p|div|sup|sub|td|h[1-6])\b([^<>]*)/>`)
 
-func (x *lecteur) feuille(nom string) []regle {
-	if r, ok := x.l.css.Load(nom); ok {
-		return r.([]regle)
+func (x *chapterReader) sheet(name string) []cssRule {
+	if r, ok := x.l.css.Load(name); ok {
+		return r.([]cssRule)
 	}
-	b, err := x.l.lire(nom)
+	b, err := x.l.read(name)
 	if err != nil {
 		return nil
 	}
-	r := lireCSS(string(b))
-	x.l.css.Store(nom, r)
+	r := parseCSS(string(b))
+	x.l.css.Store(name, r)
 	return r
 }
 
-func (x *lecteur) finir() {
-	b := x.courant
-	x.courant, x.espace = nil, false
+func (x *chapterReader) finish() {
+	b := x.current
+	x.current, x.space = nil, false
 	if b == nil {
 		return
 	}
-	if n := len(b.morceaux); n > 0 { // blanc final
-		t := strings.TrimRight(b.morceaux[n-1].texte, " ")
-		x.pos -= utf8.RuneCountInString(b.morceaux[n-1].texte) - utf8.RuneCountInString(t)
-		b.morceaux[n-1].texte = t
+	if n := len(b.runs); n > 0 { // trailing blank
+		t := strings.TrimRight(b.runs[n-1].text, " ")
+		x.pos -= utf8.RuneCountInString(b.runs[n-1].text) - utf8.RuneCountInString(t)
+		b.runs[n-1].text = t
 	}
-	insecables(b)
-	s := strings.TrimFunc(b.texte(), func(r rune) bool { return unicode.IsSpace(r) || r == '\u00a0' })
+	noBreakSpaces(b)
+	s := strings.TrimFunc(b.text(), func(r rune) bool { return unicode.IsSpace(r) || r == '\u00a0' })
 	if s == "" {
-		x.pos = b.debut
-		x.ancres = append(b.ancres, x.ancres...)
-		if len(x.blocs) > 0 && b.genre == paragraphe && len(b.morceaux) > 0 {
-			x.respirer()
+		x.pos = b.start
+		x.anchors = append(b.anchors, x.anchors...)
+		if len(x.blocks) > 0 && b.kind == paragraph && len(b.runs) > 0 {
+			x.breathe()
 		}
 		return
 	}
-	if b.genre == paragraphe && (reRomain.MatchString(s)) && len(b.morceaux) == 1 && len(s) < 9 {
-		b.genre, b.niveau, b.align = titre, 3, centre
+	if b.kind == paragraph && (reRoman.MatchString(s)) && len(b.runs) == 1 && len(s) < 9 {
+		b.kind, b.level, b.align = title, 3, center
 	}
-	x.pos++ // une position sépare deux blocs
-	x.blocs = append(x.blocs, *b)
+	x.pos++ // one position separates two blocks
+	x.blocks = append(x.blocks, *b)
 }
 
-// insecables applique la typographie française : ni guillemet ni ponctuation double ne se retrouve seul en bout de ligne.
-func insecables(b *Bloc) {
-	var avant rune
-	for i := range b.morceaux {
-		m := &b.morceaux[i]
-		if !strings.ContainsAny(m.texte, "»«;:!?%–—") && avant != '«' {
-			avant, _ = utf8.DecodeLastRuneInString(m.texte)
+// noBreakSpaces applies French typography: no guillemet or double punctuation is left alone at the end of a line.
+func noBreakSpaces(b *Block) {
+	var before rune
+	for i := range b.runs {
+		m := &b.runs[i]
+		if !strings.ContainsAny(m.text, "»«;:!?%–—") && before != '«' {
+			before, _ = utf8.DecodeLastRuneInString(m.text)
 			continue
 		}
-		r := []rune(m.texte)
+		r := []rune(m.text)
 		for k, x := range r {
 			if x == ' ' {
-				var suivant rune
+				var following rune
 				if k+1 < len(r) {
-					suivant = r[k+1]
+					following = r[k+1]
 				}
-				p := avant
+				p := before
 				if k > 0 {
 					p = r[k-1]
 				}
-				if p == '«' || suivant == '»' || suivant == ':' || suivant == '%' {
+				if p == '«' || following == '»' || following == ':' || following == '%' {
 					r[k] = '\u00a0'
-				} else if suivant == ';' || suivant == '!' || suivant == '?' {
+				} else if following == ';' || following == '!' || following == '?' {
 					r[k] = '\u202f'
-				} else if (p == '–' || p == '—') && k <= 1 && i == 0 { // tiret de dialogue
+				} else if (p == '–' || p == '—') && k <= 1 && i == 0 { // dialogue dash
 					r[k] = '\u00a0'
 				}
 			}
 		}
-		m.texte, avant = string(r), r[len(r)-1]
+		m.text, before = string(r), r[len(r)-1]
 	}
 }
 
-// respirer : un paragraphe vide marque une respiration avant le suivant.
-func (x *lecteur) respirer() { x.blocs[len(x.blocs)-1].respire = true }
+// breathe: an empty paragraph marks a pause before the next one.
+func (x *chapterReader) breathe() { x.blocks[len(x.blocks)-1].breath = true }
 
-func (x *lecteur) ouvrir(c contexte) *Bloc {
-	if x.courant == nil {
-		b := &Bloc{debut: x.pos, cite: c.cite, alinea: true, ancres: x.ancres, saut: x.saut}
-		x.ancres, x.saut = nil, false
+func (x *chapterReader) open(c inherited) *Block {
+	if x.current == nil {
+		b := &Block{start: x.pos, quoted: c.quoted, indent: true, anchors: x.anchors, pageBreak: x.pageBreak}
+		x.anchors, x.pageBreak = nil, false
 		switch c.align {
 		case "center":
-			b.align, b.alinea = centre, false
+			b.align, b.indent = center, false
 		case "right", "end":
-			b.align, b.alinea = droite, false
+			b.align, b.indent = right, false
 		case "left":
-			if c.alinea < 0 {
-				b.align = gauche
+			if c.indent < 0 {
+				b.align = left
 			}
 		}
-		if c.alinea < 0 {
-			b.alinea = false
+		if c.indent < 0 {
+			b.indent = false
 		}
-		if c.niveau > 0 {
-			b.genre, b.niveau, b.alinea = titre, c.niveau, false
-			if b.align == justifie {
-				b.align = centre
+		if c.level > 0 {
+			b.kind, b.level, b.indent = title, c.level, false
+			if b.align == justified {
+				b.align = center
 			}
 		}
 		if c.pre {
-			b.align, b.alinea = gauche, false
+			b.align, b.indent = left, false
 		}
-		x.courant = b
+		x.current = b
 	}
-	return x.courant
+	return x.current
 }
 
-func (x *lecteur) ecrire(s string, c contexte) {
+func (x *chapterReader) write(s string, c inherited) {
 	var t strings.Builder
-	b := x.courant
-	vide := b == nil || len(b.morceaux) == 0
+	b := x.current
+	empty := b == nil || len(b.runs) == 0
 	for _, r := range s {
 		if r == ' ' || r == '\n' || r == '\t' || r == '\r' || r == '\f' {
-			x.espace = true
+			x.space = true
 			continue
 		}
 		if invisible(r) {
 			continue
 		}
-		if x.espace && !(vide && t.Len() == 0) {
+		if x.space && !(empty && t.Len() == 0) {
 			t.WriteByte(' ')
 		}
-		x.espace = false
+		x.space = false
 		t.WriteRune(r)
 	}
 	if t.Len() == 0 {
 		return
 	}
-	b = x.ouvrir(c)
+	b = x.open(c)
 	m := t.String()
 	x.pos += utf8.RuneCountInString(m)
-	if n := len(b.morceaux); n > 0 && b.morceaux[n-1].style == c.style && b.morceaux[n-1].lien == c.lien {
-		b.morceaux[n-1].texte += m
+	if n := len(b.runs); n > 0 && b.runs[n-1].style == c.style && b.runs[n-1].link == c.link {
+		b.runs[n-1].text += m
 	} else {
-		b.morceaux = append(b.morceaux, morceau{m, c.style, c.lien})
+		b.runs = append(b.runs, textRun{m, c.style, c.link})
 	}
 }
 
-func (x *lecteur) visiter(n *html.Node, c contexte) {
+func (x *chapterReader) visit(n *html.Node, c inherited) {
 	switch n.Type {
 	case html.TextNode:
 		if c.pre {
 			for i, li := range strings.Split(n.Data, "\n") {
 				if i > 0 {
-					x.finir()
+					x.finish()
 				}
-				x.ecrire(li, c)
+				x.write(li, c)
 			}
 			return
 		}
-		x.ecrire(n.Data, c)
+		x.write(n.Data, c)
 		return
 	case html.ElementNode:
 	default:
 		for e := n.FirstChild; e != nil; e = e.NextSibling {
-			x.visiter(e, c)
+			x.visit(e, c)
 		}
 		return
 	}
@@ -710,75 +710,75 @@ func (x *lecteur) visiter(n *html.Node, c contexte) {
 	case "script", "title", "noscript", "template", "iframe", "audio", "video", "math":
 		return
 	case "style":
-		x.regles = append(x.regles, lireCSS(texteDe(n))...)
+		x.rules = append(x.rules, parseCSS(textOf(n))...)
 		return
 	case "link":
 		if strings.Contains(attr(n, "rel"), "stylesheet") {
-			f, _ := resoudre(x.nom, attr(n, "href"))
-			x.regles = append(x.regles, x.feuille(f)...)
+			f, _ := resolve(x.name, attr(n, "href"))
+			x.rules = append(x.rules, x.sheet(f)...)
 		}
 		return
 	}
 	var p props
 	classes := strings.Fields(attr(n, "class"))
-	for passe := 0; passe < 2; passe++ { // d'abord les balises, puis les classes
-		for _, r := range x.regles {
-			if (r.classe != "") != (passe == 1) || (r.balise != "" && r.balise != n.Data) {
+	for pass := 0; pass < 2; pass++ { // tags first, then classes
+		for _, r := range x.rules {
+			if (r.class != "") != (pass == 1) || (r.tag != "" && r.tag != n.Data) {
 				continue
 			}
-			ok := r.classe == ""
+			ok := r.class == ""
 			for _, k := range classes {
-				ok = ok || k == r.classe
+				ok = ok || k == r.class
 			}
 			if ok {
-				p.fusionner(r.p)
+				p.merge(r.p)
 			}
 		}
 	}
-	p.fusionner(lireProps(attr(n, "style")))
+	p.merge(parseProps(attr(n, "style")))
 	if p.align == "" {
 		p.align = strings.ToLower(attr(n, "align"))
 	}
-	if p.cache && !x.tout {
+	if p.cache && !x.all {
 		return
 	}
-	bloc := balisesBloc[n.Data]
-	if bloc {
-		x.finir()
+	block := blockTags[n.Data]
+	if block {
+		x.finish()
 	}
-	x.saut = x.saut || p.saut
+	x.pageBreak = x.pageBreak || p.pageBreak
 	if id := attr(n, "id"); id != "" {
-		x.ancre(id)
+		x.anchor(id)
 	}
 	if n.Data == "a" {
-		if nom := attr(n, "name"); nom != "" {
-			x.ancre(nom)
+		if name := attr(n, "name"); name != "" {
+			x.anchor(name)
 		}
-		// Un appel de note est court et suit du texte ; en tête de paragraphe, c'est la note elle-même qui renvoie à son appel.
-		if h := attr(n, "href"); strings.Contains(h, "#") && !strings.Contains(h, "://") && x.courant != nil && len(x.courant.morceaux) > 0 {
-			if attr(n, "epub:type") == "noteref" || reAppel.MatchString(strings.TrimSpace(texteDe(n))) {
-				f, ancre := resoudre(x.nom, h)
-				c.lien = f + "#" + ancre
+		// A footnote mark is short and follows text; at the start of a paragraph, it is the note itself linking back to its mark.
+		if h := attr(n, "href"); strings.Contains(h, "#") && !strings.Contains(h, "://") && x.current != nil && len(x.current.runs) > 0 {
+			if attr(n, "epub:type") == "noteref" || reNoteRef.MatchString(strings.TrimSpace(textOf(n))) {
+				f, anchor := resolve(x.name, h)
+				c.link = f + "#" + anchor
 			}
 		}
 	}
 	switch n.Data {
 	case "br":
-		if x.courant != nil {
-			suite := *x.courant
-			x.finir()
-			c.alinea = -1
+		if x.current != nil {
+			next := *x.current
+			x.finish()
+			c.indent = -1
 			if k := n.NextSibling; k != nil {
-				b := x.ouvrir(c)
-				b.alinea, b.genre, b.niveau, b.align = false, suite.genre, suite.niveau, suite.align
-				if b.align == justifie {
-					b.align = gauche
+				b := x.open(c)
+				b.indent, b.kind, b.level, b.align = false, next.kind, next.level, next.align
+				if b.align == justified {
+					b.align = left
 				}
 			}
 		}
 		return
 	case "hr":
-		x.blocs = append(x.blocs, Bloc{genre: filet, debut: x.pos})
+		x.blocks = append(x.blocks, Block{kind: separator, start: x.pos})
 		x.pos++
 		return
 	case "img", "image":
@@ -790,113 +790,113 @@ func (x *lecteur) visiter(n *html.Node, c contexte) {
 			src = attr(n, "xlink:href")
 		}
 		if src != "" && !strings.HasPrefix(src, "data:") {
-			x.finir()
-			f, _ := resoudre(x.nom, src)
-			x.blocs = append(x.blocs, Bloc{genre: figure, image: f, debut: x.pos, ancres: x.ancres, saut: x.saut})
-			x.ancres, x.saut = nil, false
+			x.finish()
+			f, _ := resolve(x.name, src)
+			x.blocks = append(x.blocks, Block{kind: figure, image: f, start: x.pos, anchors: x.anchors, pageBreak: x.pageBreak})
+			x.anchors, x.pageBreak = nil, false
 			x.pos++
 		}
 		return
 	case "i", "em", "cite", "dfn", "var":
-		c.style |= italique
+		c.style |= italic
 	case "b", "strong":
-		c.style |= gras
+		c.style |= bold
 	case "sup":
-		c.style |= exposant
+		c.style |= superscript
 	case "td", "th":
-		c.alinea, c.align = -1, "left"
+		c.indent, c.align = -1, "left"
 	case "blockquote", "dd":
-		c.cite++
+		c.quoted++
 	case "pre":
 		c.pre = true
 	case "center":
 		c.align = "center"
 	case "h1", "h2", "h3", "h4", "h5", "h6":
-		c.niveau = int(n.Data[1] - '0')
+		c.level = int(n.Data[1] - '0')
 	}
-	if p.italique > 0 {
-		c.style |= italique
-	} else if p.italique < 0 {
-		c.style &^= italique
+	if p.italic > 0 {
+		c.style |= italic
+	} else if p.italic < 0 {
+		c.style &^= italic
 	}
-	if p.gras > 0 {
-		c.style |= gras
-	} else if p.gras < 0 {
-		c.style &^= gras
+	if p.bold > 0 {
+		c.style |= bold
+	} else if p.bold < 0 {
+		c.style &^= bold
 	}
-	if p.exposant {
-		c.style |= exposant
+	if p.superscript {
+		c.style |= superscript
 	}
 	if p.align != "" {
 		c.align = p.align
 	}
-	if p.alinea != 0 {
-		c.alinea = p.alinea
+	if p.indent != 0 {
+		c.indent = p.indent
 	}
 	if n.Data == "li" {
-		c.alinea = -1
-		x.ecrire("• ", c)
-		x.espace = true
+		c.indent = -1
+		x.write("• ", c)
+		x.space = true
 	}
 	for e := n.FirstChild; e != nil; e = e.NextSibling {
-		x.visiter(e, c)
+		x.visit(e, c)
 	}
-	if bloc {
-		x.finir()
+	if block {
+		x.finish()
 	}
-	if n.Data == "tr" && len(x.blocs) > 0 {
-		x.respirer()
+	if n.Data == "tr" && len(x.blocks) > 0 {
+		x.breathe()
 	}
 }
 
-var reChiffres = regexp.MustCompile(`^\d+$`)
-var reAppel = regexp.MustCompile(`^[\[(]?(?:\d{1,4}|[*†‡]{1,4}|[ivxlc]{1,6}|[a-zA-Z])[\])]?$`)
-var reNumeroNote = regexp.MustCompile(`^[\s\[(↑↩^]*(?:\d{1,4}|[*†‡]{1,4}|[ivxlc]{1,6}|[a-zA-Z])\s*[\])]?\s*[.:–—-]?[\s\x{a0}\x{202f}]+`)
+var reDigits = regexp.MustCompile(`^\d+$`)
+var reNoteRef = regexp.MustCompile(`^[\[(]?(?:\d{1,4}|[*†‡]{1,4}|[ivxlc]{1,6}|[a-zA-Z])[\])]?$`)
+var reNoteNumber = regexp.MustCompile(`^[\s\[(↑↩^]*(?:\d{1,4}|[*†‡]{1,4}|[ivxlc]{1,6}|[a-zA-Z])\s*[\])]?\s*[.:–—-]?[\s\x{a0}\x{202f}]+`)
 
-// noteDeBas retrouve le texte qu'un appel désigne, sans son numéro.
-func (l *Livre) noteDeBas(lien, appel string) []Bloc {
-	appel = strings.Trim(appel, "[]()")
-	nom, ancre, _ := strings.Cut(lien, "#")
-	for _, tout := range []bool{false, true} {
-		bs, err := l.lireTexte(nom, "", tout)
+// footnote finds the text a mark designates, without its number.
+func (l *Book) footnote(link, ref string) []Block {
+	ref = strings.Trim(ref, "[]()")
+	name, anchor, _ := strings.Cut(link, "#")
+	for _, all := range []bool{false, true} {
+		bs, err := l.readText(name, "", all)
 		if err != nil {
 			return nil
 		}
 		for i := range bs {
-			if !slices.Contains(bs[i].ancres, ancre) {
+			if !slices.Contains(bs[i].anchors, anchor) {
 				continue
 			}
-			var r []Bloc
+			var r []Block
 			n := 0
-			for k := i; k < len(bs) && n < 4000; k++ { // la note continue jusqu'à la suivante
+			for k := i; k < len(bs) && n < 4000; k++ { // the note goes on until the next one
 				b := &bs[k]
-				if k > i && (len(b.ancres) > 0 && n > 5 || b.genre != paragraphe) || b.genre == figure {
+				if k > i && (len(b.anchors) > 0 && n > 5 || b.kind != paragraph) || b.kind == figure {
 					break
 				}
-				if len(b.morceaux) == 0 {
+				if len(b.runs) == 0 {
 					continue
 				}
-				n += utf8.RuneCountInString(b.texte())
-				r = append(r, Bloc{morceaux: slices.Clone(b.morceaux), align: gauche, note: true})
-				for i := range r[len(r)-1].morceaux {
-					r[len(r)-1].morceaux[i].lien = ""
+				n += utf8.RuneCountInString(b.text())
+				r = append(r, Block{runs: slices.Clone(b.runs), align: left, note: true})
+				for i := range r[len(r)-1].runs {
+					r[len(r)-1].runs[i].link = ""
 				}
 			}
-			// Le numéro est déjà celui que l'on a touché.
+			// The number is already the one that was tapped.
 			for len(r) > 0 {
-				m := r[0].morceaux
-				for len(m) > 0 && (reAppel.MatchString(strings.Trim(m[0].texte, " .\u00a0↑↩")) || strings.Trim(m[0].texte, " .\u00a0↑↩[]()") == "") {
+				m := r[0].runs
+				for len(m) > 0 && (reNoteRef.MatchString(strings.Trim(m[0].text, " .\u00a0↑↩")) || strings.Trim(m[0].text, " .\u00a0↑↩[]()") == "") {
 					m = m[1:]
 				}
-				if len(m) > 0 && len(m) == len(r[0].morceaux) {
-					avant := m[0].texte
-					if m[0].texte = reNumeroNote.ReplaceAllString(avant, ""); m[0].texte == avant && reChiffres.MatchString(appel) {
-						m[0].texte = strings.TrimPrefix(avant, appel) // « 15Michael Young »
+				if len(m) > 0 && len(m) == len(r[0].runs) {
+					before := m[0].text
+					if m[0].text = reNoteNumber.ReplaceAllString(before, ""); m[0].text == before && reDigits.MatchString(ref) {
+						m[0].text = strings.TrimPrefix(before, ref) // "15Michael Young"
 					}
 				}
 				if len(m) > 0 {
-					m[0].texte = strings.TrimLeft(m[0].texte, " .:\u00a0")
-					r[0].morceaux = m
+					m[0].text = strings.TrimLeft(m[0].text, " .:\u00a0")
+					r[0].runs = m
 					break
 				}
 				r = r[1:]
@@ -909,41 +909,41 @@ func (l *Livre) noteDeBas(lien, appel string) []Bloc {
 	return nil
 }
 
-func (x *lecteur) ancre(id string) {
-	if x.courant != nil {
-		x.courant.ancres = append(x.courant.ancres, id)
+func (x *chapterReader) anchor(id string) {
+	if x.current != nil {
+		x.current.anchors = append(x.current.anchors, id)
 	} else {
-		x.ancres = append(x.ancres, id)
+		x.anchors = append(x.anchors, id)
 	}
 }
 
-func (l *Livre) lireImage(nom string) (image.Image, error) {
-	b, err := l.lire(nom)
+func (l *Book) readImage(name string) (image.Image, error) {
+	b, err := l.read(name)
 	if err != nil {
 		return nil, err
 	}
-	return decoderImage(b)
+	return decodeImage(b)
 }
 
-func decoderImage(b []byte) (image.Image, error) {
+func decodeImage(b []byte) (image.Image, error) {
 	c, _, err := image.DecodeConfig(bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
 	if c.Width*c.Height > 40_000_000 {
-		return nil, errors.New("image trop grande")
+		return nil, errors.New("image too large")
 	}
 	im, _, err := image.Decode(bytes.NewReader(b))
 	return im, err
 }
 
-// tailleImage ne lit que l'en-tête de l'image.
-func (l *Livre) tailleImage(nom string) image.Point {
-	if p, ok := l.dims.Load(nom); ok {
+// imageSize only reads the image header.
+func (l *Book) imageSize(name string) image.Point {
+	if p, ok := l.dims.Load(name); ok {
 		return p.(image.Point)
 	}
 	var p image.Point
-	if f := l.fichiers[nom]; f != nil {
+	if f := l.files[name]; f != nil {
 		if r, err := f.Open(); err == nil {
 			if c, _, err := image.DecodeConfig(r); err == nil {
 				p = image.Pt(c.Width, c.Height)
@@ -951,6 +951,6 @@ func (l *Livre) tailleImage(nom string) image.Point {
 			r.Close()
 		}
 	}
-	l.dims.Store(nom, p)
+	l.dims.Store(name, p)
 	return p
 }

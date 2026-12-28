@@ -1,5 +1,5 @@
 #!/bin/sh
-# Animation de démarrage d'origine, précédée du lancement de la liseuse. Une mise à jour du logiciel Kobo remet l'original.
+# Original startup animation, preceded by the start of the reader. A Kobo software update restores the original.
 [ -x /usr/local/liseuse/amorce.sh ] && /usr/local/liseuse/amorce.sh animation
 
 PRODUCT="$(/bin/sh /bin/kobo_config.sh)"

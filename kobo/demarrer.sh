@@ -1,50 +1,50 @@
 #!/bin/sh
-# Lancé par amorce.sh à chaque démarrage : ouvre la liseuse dès que le logiciel Kobo a fini d'initialiser l'appareil.
-# Le logiciel Kobo reste maître si : le câble est branché, « demarrage » n'existe pas, ou le démarrage précédent n'a pas abouti.
+# Started by amorce.sh at each startup: opens the reader as soon as the Kobo software has initialized the device.
+# The Kobo software stays in charge if the cable is plugged in, "demarrage" does not exist, or the previous startup failed.
 D=/mnt/onboard/.adds/liseuse
 T=/tmp/liseuse-amorce.txt
-note() { echo "démarrage, $(cut -d' ' -f1 /proc/uptime) s : $*" >>$T; }
-finir() { # raison
+note() { echo "startup, $(cut -d' ' -f1 /proc/uptime) s: $*" >>$T; }
+give_up() { # reason
 	note "$1"
 	killall -q -CONT nickel
 	grep -q ' /mnt/onboard ' /proc/mounts && cat $T >>"$D/journal.txt" && sync
 	exit 0
 }
-# /tmp peut avoir été remplacé entre les deux appels : le verrou se prend ici aussi.
+# /tmp may have been replaced between the two calls: the lock is taken here too.
 mkdir "/tmp/liseuse-demarrer.$(cut -c1-8 /proc/sys/kernel/random/boot_id)" 2>/dev/null || exit 0
-[ -e "$D/demarrage" ] || finir "désactivé dans les réglages"
+[ -e "$D/demarrage" ] || give_up "disabled in the settings"
 
-[ -x "$D/liseuse" ] || finir "liseuse absente"
+[ -x "$D/liseuse" ] || give_up "reader missing"
 
 i=0
 while [ -z "$(pidof nickel)" ]; do
 	i=$((i + 1))
-	[ $i -gt 600 ] && finir "logiciel Kobo jamais lancé"
+	[ $i -gt 600 ] && give_up "Kobo software never started"
 	usleep 200000
 done
-note "logiciel Kobo lancé"
-# Il arrête l'animation de démarrage quand il est prêt : on le fige aussitôt, avant que son accueil s'affiche.
+note "Kobo software started"
+# It stops the startup animation when ready: freeze it at once, before its home screen shows.
 i=0
 while [ -n "$(pidof on-animator.sh)" ] && [ $i -lt 600 ]; do
 	i=$((i + 1))
 	usleep 100000
 done
-[ $i -gt 0 ] || sleep 14 # animation introuvable : large marge
+[ $i -gt 0 ] || sleep 14 # animation not found: wide margin
 killall -q -STOP nickel
-note "logiciel Kobo prêt"
+note "Kobo software ready"
 
 for b in /sys/class/power_supply/bd71827_bat /sys/class/power_supply/battery; do
 	[ -e $b/status ] && S=$(cat $b/status) && break
 done
-note "batterie : $S"
-[ -z "$S" ] || [ "$S" = Discharging ] || finir "câble branché, logiciel Kobo"
-grep -q ' /mnt/onboard ' /proc/mounts || finir "disque absent"
+note "battery: $S"
+[ -z "$S" ] || [ "$S" = Discharging ] || give_up "cable plugged in, Kobo software"
+grep -q ' /mnt/onboard ' /proc/mounts || give_up "disk missing"
 if [ -e "$D/demarrage.essai" ]; then
 	rm -f "$D/demarrage.essai"
-	finir "le précédent n'a pas abouti, logiciel Kobo"
+	give_up "previous startup failed, Kobo software"
 fi
-: >"$D/demarrage.essai" # effacé par la liseuse au premier toucher
-note "ouverture de la liseuse"
+: >"$D/demarrage.essai" # removed by the reader at the first touch
+note "opening the reader"
 cat $T >>"$D/journal.txt"
 sync
 exec /bin/sh "$D/lancer.sh"
