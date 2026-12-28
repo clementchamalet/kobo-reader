@@ -1,4 +1,4 @@
-# Liseuse
+# Kobo Reader
 
 Minimalist reading software for the **Kobo Clara BW**, written in Go. It starts
 with the e-reader in place of the Kobo home screen, and the original software
@@ -41,8 +41,8 @@ Everything runs in a single program. No account, no telemetry, no server.
 Connect the Kobo over USB, then run:
 
 ```sh
-git clone https://github.com/clementchamalet/liseuse.git
-cd liseuse
+git clone https://github.com/clementchamalet/kobo-reader.git
+cd kobo-reader
 ./installer.sh /path/to/KoboRoot.tgz
 ```
 
